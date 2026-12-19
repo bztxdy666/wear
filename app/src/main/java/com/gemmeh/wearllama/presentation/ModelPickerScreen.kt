@@ -59,7 +59,7 @@ fun ModelPickerScreen(
                         enabled = activeDownloadModelId == null,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
-                        Text("Import GGUF from storage")
+                        Text("Scan /sdcard/WearLlama")
                     }
                 }
 

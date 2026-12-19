@@ -59,21 +59,34 @@ class ModelRepository(private val context: Context) {
 
     fun localModelFile(fileName: String): File = File(modelsDir(), fileName)
 
+    /** 外部可读目录：/sdcard/WearLlama/ ，用户把 gguf 丢这里 */
+    fun externalModelsDir(): File = File("/sdcard/WearLlama")
+
+    fun ensureExternalDir(): File {
+        val dir = externalModelsDir()
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
     fun listLocalModels(): List<ModelSpec> {
-        val dir = modelsDir()
-        if (!dir.isDirectory) return emptyList()
-        return dir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) && it.length() > 0L }
-            ?.sortedByDescending { it.lastModified() }
-            ?.map { file ->
+        val dirs = listOf(ensureExternalDir(), modelsDir())
+        return dirs
+            .filter { it.isDirectory }
+            .flatMap { dir ->
+                dir.listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) && it.length() > 0L }
+                    ?.toList()
+                    .orEmpty()
+            }
+            .sortedByDescending { it.lastModified() }
+            .map { file ->
                 ModelSpec(
-                    id = LOCAL_PREFIX + file.name,
+                    id = LOCAL_PREFIX + file.absolutePath,
                     displayName = file.name.removeSuffix(".gguf"),
                     approximateSizeLabel = formatSize(file.length()),
-                    url = file.name,
+                    url = file.absolutePath,
                 )
             }
-            .orEmpty()
     }
 
     fun formatSize(bytes: Long): String = when {

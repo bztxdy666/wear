@@ -1,7 +1,9 @@
 package com.gemmeh.wearllama.presentation
 
 import android.content.Context
+import android.net.Uri
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -49,9 +51,36 @@ class ModelRepository(private val context: Context) {
         )
 
         val ALL_MODELS = listOf(GEMMEH_MODEL, SMOLLM2_MODEL, GEMMA3_MODEL)
+
+        const val LOCAL_PREFIX = "local:"
     }
 
     fun modelFile(spec: ModelSpec): File = File(modelsDir(), spec.url.substringAfterLast('/'))
+
+    fun localModelFile(fileName: String): File = File(modelsDir(), fileName)
+
+    fun listLocalModels(): List<ModelSpec> {
+        val dir = modelsDir()
+        if (!dir.isDirectory) return emptyList()
+        return dir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) && it.length() > 0L }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map { file ->
+                ModelSpec(
+                    id = LOCAL_PREFIX + file.name,
+                    displayName = file.name.removeSuffix(".gguf"),
+                    approximateSizeLabel = formatSize(file.length()),
+                    url = file.name,
+                )
+            }
+            .orEmpty()
+    }
+
+    fun formatSize(bytes: Long): String = when {
+        bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (1024.0 * 1024 * 1024))
+        bytes >= 1L shl 20 -> "%.0f MB".format(bytes / (1024.0 * 1024))
+        else -> "%.0f KB".format(bytes / 1024.0)
+    }
 
     suspend fun currentState(spec: ModelSpec): ModelUiState = withContext(Dispatchers.IO) {
         val file = modelFile(spec)
@@ -129,6 +158,82 @@ class ModelRepository(private val context: Context) {
             }
         }
     }
+
+    suspend fun importFromUri(
+        uri: Uri,
+        onProgress: (Int) -> Unit = {},
+    ): File = withContext(Dispatchers.IO) {
+        val displayName = queryDisplayName(uri) ?: "imported-${System.currentTimeMillis()}.gguf"
+        val safeName = displayName
+            .substringAfterLast('/')
+            .replace(Regex("[\\\\:*?\"<>|]"), "_")
+            .let { if (it.endsWith(".gguf", ignoreCase = true)) it else "$it.gguf" }
+
+        val targetFile = File(modelsDir(), safeName)
+        modelsDir().mkdirs()
+        val partFile = File(targetFile.absolutePath + ".part")
+
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WearLlama:ImportWakeLock")
+
+        try {
+            wakeLock.acquire(30 * 60 * 1000L)
+
+            val totalBytes = querySize(uri)
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Cannot open file")
+            input.use { src ->
+                partFile.outputStream().use { dst ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var copied = 0L
+                    var lastEmitAt = 0L
+                    while (true) {
+                        val read = src.read(buffer)
+                        if (read < 0) break
+                        dst.write(buffer, 0, read)
+                        copied += read
+                        if (totalBytes != null && totalBytes > 0L) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitAt >= 200L) {
+                                onProgress(((copied * 100L) / totalBytes).toInt().coerceIn(0, 99))
+                                lastEmitAt = now
+                            }
+                        }
+                    }
+                    dst.flush()
+                }
+            }
+
+            if (partFile.length() <= 0L) {
+                throw IllegalStateException("Empty file")
+            }
+
+            if (targetFile.exists()) targetFile.delete()
+            if (!partFile.renameTo(targetFile)) {
+                throw IllegalStateException("Failed to finalize imported model")
+            }
+
+            onProgress(100)
+            targetFile
+        } catch (t: Throwable) {
+            partFile.delete()
+            throw t
+        } finally {
+            if (wakeLock.isHeld) wakeLock.release()
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? =
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+
+    private fun querySize(uri: Uri): Long? =
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+            }
 
     private fun modelsDir(): File = File(context.filesDir, "models")
 }

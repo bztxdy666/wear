@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
                         activeDownloadModelId = modelUi.activeDownloadModelId,
                         pickerMessage = pickerMessage.value,
                         onModelTap = { modelId -> onModelSelected(modelId) },
-                        onImportTap = { launchImportPicker() },
+                        onImportTap = { requestStorageAndScan() },
                     )
 
                     ScreenState.Chat -> WearChatScreen(
@@ -175,19 +175,34 @@ class MainActivity : ComponentActivity() {
         speechLauncher.launch(intent)
     }
 
-    private val importLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) {
-                modelLoadViewModel.importModel(uri)
+    private val storageLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                modelLoadViewModel.refreshAllStates()
+                pickerMessage.value = "Scanning /sdcard/WearLlama ..."
+            } else {
+                pickerMessage.value = "Storage permission denied"
             }
         }
 
-    private fun launchImportPicker() {
+    private fun requestStorageAndScan() {
         if (modelLoadViewModel.isDownloadInProgress()) return
-        try {
-            importLauncher.launch(arrayOf("*/*"))
-        } catch (t: Throwable) {
-            pickerMessage.value = "No file picker available"
+        val hasPermission = checkSelfPermission(android.Manifest.permission.MANAGE_EXTERNAL_STORAGE) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+            try {
+                val intent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    android.net.Uri.parse("package:$packageName"),
+                )
+                startActivity(intent)
+                pickerMessage.value = "Grant file access, then tap Scan again"
+            } catch (t: Throwable) {
+                storageLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        } else {
+            modelLoadViewModel.refreshAllStates()
+            pickerMessage.value = "Scanning /sdcard/WearLlama ..."
         }
     }
 

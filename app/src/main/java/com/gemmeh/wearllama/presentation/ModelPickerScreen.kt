@@ -25,6 +25,7 @@ fun ModelPickerScreen(
     activeDownloadModelId: String?,
     pickerMessage: String?,
     onModelTap: (String) -> Unit,
+    onImportTap: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
 
@@ -49,6 +50,16 @@ fun ModelPickerScreen(
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                         )
+                    }
+                }
+
+                item {
+                    Button(
+                        onClick = onImportTap,
+                        enabled = activeDownloadModelId == null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) {
+                        Text("Import GGUF from storage")
                     }
                 }
 

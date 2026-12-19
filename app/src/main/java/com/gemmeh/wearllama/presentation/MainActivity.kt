@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
                         activeDownloadModelId = modelUi.activeDownloadModelId,
                         pickerMessage = pickerMessage.value,
                         onModelTap = { modelId -> onModelSelected(modelId) },
+                        onImportTap = { launchImportPicker() },
                     )
 
                     ScreenState.Chat -> WearChatScreen(
@@ -172,6 +173,22 @@ class MainActivity : ComponentActivity() {
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now")
         }
         speechLauncher.launch(intent)
+    }
+
+    private val importLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                modelLoadViewModel.importModel(uri)
+            }
+        }
+
+    private fun launchImportPicker() {
+        if (modelLoadViewModel.isDownloadInProgress()) return
+        try {
+            importLauncher.launch(arrayOf("*/*"))
+        } catch (t: Throwable) {
+            pickerMessage.value = "No file picker available"
+        }
     }
 
     private fun sendUserPrompt(userText: String) {

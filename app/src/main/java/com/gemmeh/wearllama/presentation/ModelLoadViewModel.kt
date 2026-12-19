@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class ModelLoadUiState(
     val models: List<ModelSpec> = ModelRepository.ALL_MODELS,
@@ -109,7 +110,7 @@ class ModelLoadViewModel(application: Application) : AndroidViewModel(applicatio
         val model = current.models.firstOrNull { it.id == modelId } ?: error("Unknown model")
 
         if (model.id.startsWith(ModelRepository.LOCAL_PREFIX)) {
-            val file = repository.localModelFile(model.url)
+            val file = File(model.url)
             if (!file.exists() || file.length() <= 0L) error("Model file missing")
             _uiState.value = current.copy(selectedModelId = modelId)
             return file.absolutePath

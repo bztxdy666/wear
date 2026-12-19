@@ -33,12 +33,50 @@ class ModelLoadViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshAllStates() {
         viewModelScope.launch {
+            val localModels = withContext(Dispatchers.IO) { repository.listLocalModels() }
+            val all = localModels + ModelRepository.ALL_MODELS
             val nextStates = withContext(Dispatchers.IO) {
-                _uiState.value.models.associate { spec ->
-                    spec.id to repository.currentState(spec)
+                all.associate { spec ->
+                    spec.id to if (spec.id.startsWith(ModelRepository.LOCAL_PREFIX)) {
+                        ModelUiState.Downloaded
+                    } else {
+                        repository.currentState(spec)
+                    }
                 }
             }
-            _uiState.value = _uiState.value.copy(modelStates = nextStates)
+            _uiState.value = _uiState.value.copy(models = all, modelStates = nextStates)
+        }
+    }
+
+    fun importModel(uri: android.net.Uri) {
+        if (_uiState.value.activeDownloadModelId != null) return
+        val importId = "importing"
+        viewModelScope.launch {
+            val current = _uiState.value
+            _uiState.value = current.copy(
+                activeDownloadModelId = importId,
+                modelStates = current.modelStates + (importId to ModelUiState.Downloading(0)),
+            )
+            try {
+                repository.importFromUri(uri) { percent ->
+                    val live = _uiState.value
+                    _uiState.value = live.copy(
+                        modelStates = live.modelStates + (importId to ModelUiState.Downloading(percent)),
+                    )
+                }
+                val live = _uiState.value
+                _uiState.value = live.copy(
+                    activeDownloadModelId = null,
+                    modelStates = live.modelStates - importId,
+                )
+                refreshAllStates()
+            } catch (t: Throwable) {
+                val live = _uiState.value
+                _uiState.value = live.copy(
+                    activeDownloadModelId = null,
+                    modelStates = live.modelStates - importId,
+                )
+            }
         }
     }
 
@@ -69,6 +107,13 @@ class ModelLoadViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         val model = current.models.firstOrNull { it.id == modelId } ?: error("Unknown model")
+
+        if (model.id.startsWith(ModelRepository.LOCAL_PREFIX)) {
+            val file = repository.localModelFile(model.url)
+            if (!file.exists() || file.length() <= 0L) error("Model file missing")
+            _uiState.value = current.copy(selectedModelId = modelId)
+            return file.absolutePath
+        }
 
         _uiState.value = current.copy(
             selectedModelId = modelId,

@@ -193,7 +193,7 @@ class MainActivity : ComponentActivity() {
             try {
                 if (!wakeLock.isHeld) wakeLock.acquire(10 * 60 * 1000L)
                 val sb = StringBuilder()
-                engine.sendUserPrompt(userText, predictLength = 128)
+                engine.sendUserPrompt(userText, predictLength = 1024)
                     .onCompletion { withContext(Dispatchers.Main) { isGenerating.value = false } }
                     .collect { token ->
                         sb.append(token)

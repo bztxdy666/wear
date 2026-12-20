@@ -69,7 +69,7 @@ class ModelRepository(private val context: Context) {
     }
 
     fun listLocalModels(): List<ModelSpec> {
-        val dirs = listOf(ensureExternalDir(), modelsDir())
+        val dirs = listOf(modelsDir(), externalModelsDir())
         return dirs
             .filter { it.isDirectory }
             .flatMap { dir ->

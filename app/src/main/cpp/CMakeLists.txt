@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-project(ai-chat)
+project(ai-chat LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # llama.cpp build options — match your working CLI build
 set(GGML_OPENMP    OFF CACHE BOOL "" FORCE)
@@ -38,7 +41,7 @@ find_library(log-lib log)
 
 target_link_libraries(ai-chat
         llama
-        common
+        llama-common
         android
         ${log-lib}
 )

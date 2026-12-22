@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private val screen = mutableStateOf<ScreenState>(ScreenState.Picker)
     private val contextSize = mutableStateOf(InferenceEngine.DEFAULT_CONTEXT_SIZE)
     private val thinkingEnabled = mutableStateOf(true)
+    private val threads = mutableStateOf(0)
 
     private lateinit var engine: InferenceEngine
     private var currentModelId: String? = null
@@ -86,6 +87,8 @@ class MainActivity : ComponentActivity() {
             .getInt(KEY_CONTEXT_SIZE, InferenceEngine.DEFAULT_CONTEXT_SIZE)
         thinkingEnabled.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getBoolean(KEY_THINKING, true)
+        threads.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getInt(KEY_THREADS, 0)
 
         setContent {
             val modelUi by modelLoadViewModel.uiState.collectAsState()
@@ -100,6 +103,8 @@ class MainActivity : ComponentActivity() {
                         onImportTap = { requestStorageAndScan() },
                         contextSize = contextSize.value,
                         onContextSizeTap = { cycleContextSize() },
+                        threads = threads.value,
+                        onThreadsTap = { cycleThreads() },
                     )
 
                     ScreenState.Chat -> WearChatScreen(
@@ -140,6 +145,7 @@ class MainActivity : ComponentActivity() {
                     screen.value = ScreenState.Chat
                 }
 
+                engine.setThreads(threads.value)
                 engine.loadModel(modelPath, contextSize.value)
                 currentModelId = modelId
                 currentModelPath = modelPath
@@ -264,6 +270,16 @@ class MainActivity : ComponentActivity() {
             .apply()
     }
 
+    private fun cycleThreads() {
+        val options = THREAD_OPTIONS
+        val current = options.indexOf(threads.value).takeIf { it >= 0 } ?: 0
+        val next = options[(current + 1) % options.size]
+        threads.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putInt(KEY_THREADS, next)
+            .apply()
+    }
+
     private fun toggleThinking() {
         val next = !thinkingEnabled.value
         thinkingEnabled.value = next
@@ -294,7 +310,9 @@ class MainActivity : ComponentActivity() {
         private const val PREFS_NAME = "wearllama"
         private const val KEY_CONTEXT_SIZE = "context_size"
         private const val KEY_THINKING = "thinking"
+        private const val KEY_THREADS = "threads"
         private val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384)
+        private val THREAD_OPTIONS = listOf(0, 2, 3, 4, 6, 8)
     }
 }
 

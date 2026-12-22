@@ -28,6 +28,8 @@ fun ModelPickerScreen(
     onImportTap: () -> Unit = {},
     contextSize: Int = 8192,
     onContextSizeTap: () -> Unit = {},
+    threads: Int = 0,
+    onThreadsTap: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
 
@@ -72,6 +74,19 @@ fun ModelPickerScreen(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
                         Text("Context: $contextSize tokens (tap to change)")
+                    }
+                }
+
+                item {
+                    Button(
+                        onClick = onThreadsTap,
+                        enabled = activeDownloadModelId == null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) {
+                        Text(
+                            if (threads > 0) "CPU threads: $threads (tap to change)"
+                            else "CPU threads: auto (tap to change)"
+                        )
                     }
                 }
 

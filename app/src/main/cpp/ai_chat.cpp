@@ -28,6 +28,8 @@ constexpr int   N_THREADS_MIN           = 2;
 constexpr int   N_THREADS_MAX           = 4;
 constexpr int   N_THREADS_HEADROOM      = 2;
 
+static int      g_n_threads_override   = 0; // 0 = 自动
+
 constexpr int   DEFAULT_CONTEXT_SIZE    = 8192;
 constexpr int   OVERFLOW_HEADROOM       = 4;
 constexpr int   BATCH_SIZE              = 512;
@@ -80,10 +82,11 @@ static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT
     }
 
     // Multi-threading setup
-    const int n_threads = std::max(N_THREADS_MIN, std::min(N_THREADS_MAX,
-                                                     (int) sysconf(_SC_NPROCESSORS_ONLN) -
-                                                     N_THREADS_HEADROOM));
-    LOGi("%s: Using %d threads", __func__, n_threads);
+    const int auto_threads = std::max(N_THREADS_MIN, std::min(N_THREADS_MAX,
+                                                              (int) sysconf(_SC_NPROCESSORS_ONLN) -
+                                                              N_THREADS_HEADROOM));
+    const int n_threads = g_n_threads_override > 0 ? g_n_threads_override : auto_threads;
+    LOGi("%s: Using %d threads (auto=%d, override=%d)", __func__, n_threads, auto_threads, g_n_threads_override);
 
     // Context parameters setup
     llama_context_params ctx_params = llama_context_default_params();
@@ -331,6 +334,15 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_nativeSetThinking(JNIEnv * /*en
                                                                   jboolean enabled) {
     g_enable_thinking = enabled;
     LOGi("%s: enable_thinking = %s", __func__, enabled ? "true" : "false");
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_nativeSetThreads(JNIEnv * /*env*/, jobject /*unused*/,
+                                                                 jint n_threads) {
+    // 0 = 自动；否则 clamp 到 1..16，下一次 prepare() 生效
+    g_n_threads_override = n_threads <= 0 ? 0 : std::min(std::max(n_threads, 1), 16);
+    LOGi("%s: n_threads override = %d", __func__, g_n_threads_override);
 }
 
 /**

@@ -39,6 +39,11 @@ interface InferenceEngine {
     suspend fun setThinkingEnabled(enabled: Boolean)
 
     /**
+     * CPU 线程数（0 = 自动）。下次 loadModel 生效。
+     */
+    suspend fun setThreads(threads: Int)
+
+    /**
      * Sends a user prompt to the loaded model and returns a Flow of generated tokens.
      */
     fun sendUserPrompt(message: String, predictLength: Int = DEFAULT_PREDICT_LENGTH): Flow<String>

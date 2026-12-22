@@ -101,6 +101,15 @@ internal class InferenceEngineImpl private constructor(
         }
 
     @FastNative
+    private external fun nativeSetThreads(nThreads: Int)
+
+    override suspend fun setThreads(threads: Int) =
+        withContext(llamaDispatcher) {
+            Log.i(TAG, "setThreads($threads)")
+            nativeSetThreads(threads)
+        }
+
+    @FastNative
     private external fun systemInfo(): String
 
     @FastNative

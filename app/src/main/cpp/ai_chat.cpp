@@ -31,6 +31,7 @@ constexpr int   N_THREADS_HEADROOM      = 2;
 static int      g_n_threads_override   = 0; // 0 = 自动
 
 constexpr int   DEFAULT_CONTEXT_SIZE    = 8192;
+static int      g_ctx_size              = DEFAULT_CONTEXT_SIZE;
 constexpr int   OVERFLOW_HEADROOM       = 4;
 constexpr int   BATCH_SIZE              = 512;
 constexpr float DEFAULT_SAMPLER_TEMP    = 0.3f;
@@ -96,6 +97,7 @@ static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT
              __func__, trained_context_size, n_ctx);
     }
     ctx_params.n_ctx = n_ctx;
+    g_ctx_size = n_ctx;
     ctx_params.n_batch = BATCH_SIZE;
     ctx_params.n_ubatch = BATCH_SIZE;
     ctx_params.n_threads = n_threads;
@@ -264,13 +266,11 @@ static std::vector<common_chat_msg> chat_msgs;
 static llama_pos system_prompt_position;
 static llama_pos current_position;
 static bool        g_enable_thinking = true;
-static std::string g_last_prompt;
 
 static void reset_long_term_states(const bool clear_kv_cache = true) {
     chat_msgs.clear();
     system_prompt_position = 0;
     current_position = 0;
-    g_last_prompt.clear();
 
     if (clear_kv_cache)
         llama_memory_clear(llama_get_memory(g_context), false);
@@ -307,24 +307,9 @@ static std::string chat_add_and_format(const std::string &role, const std::strin
     inputs.enable_thinking = g_enable_thinking;
 
     const auto params = common_chat_templates_apply(g_chat_templates.get(), inputs);
-    const std::string full = params.prompt.str();
     chat_msgs.push_back(new_msg);
-
-    // 只返回新增部分，复用已有 KV cache
-    if (full.size() >= g_last_prompt.size() &&
-        full.compare(0, g_last_prompt.size(), g_last_prompt) == 0) {
-        std::string delta = full.substr(g_last_prompt.size());
-        g_last_prompt = full;
-        LOGi("%s: Formatted %s message (+%zu chars)", __func__, role.c_str(), delta.size());
-        return delta;
-    }
-
-    // 模板输出前缀变了（少见）：清 KV 从头解码
-    LOGw("%s: chat template prefix changed, restarting prompt", __func__);
-    llama_memory_clear(llama_get_memory(g_context), true);
-    current_position = 0;
-    system_prompt_position = 0;
-    g_last_prompt = full;
+    const std::string full = params.prompt.str();
+    LOGi("%s: Formatted %s message (%zu chars)", __func__, role.c_str(), full.size());
     return full;
 }
 
@@ -375,7 +360,7 @@ static int decode_tokens_in_batches(
         LOGv("%s: Preparing a batch size of %d starting at: %d", __func__, cur_batch_size, i);
 
         // Shift context if current batch cannot fit into the context
-        if (start_pos + i + cur_batch_size >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+        if (start_pos + i + cur_batch_size >= g_ctx_size - OVERFLOW_HEADROOM) {
             LOGw("%s: Current batch won't fit into context! Shifting...", __func__);
             shift_context();
         }
@@ -429,7 +414,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processSystemPrompt(
     }
 
     // Handle context overflow
-    const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+    const int max_batch_size = g_ctx_size - OVERFLOW_HEADROOM;
     if ((int) system_tokens.size() > max_batch_size) {
         LOGe("%s: System prompt too long for context! %d tokens, max: %d",
              __func__, (int) system_tokens.size(), max_batch_size);
@@ -458,6 +443,11 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
     // Reset short-term states
     reset_short_term_states();
 
+    // 每轮从零重建 KV：prompt 由模板整段重算（thinking 模式下 prefix 会变）
+    llama_memory_clear(llama_get_memory(g_context), true);
+    current_position = 0;
+    system_prompt_position = 0;
+
     // Obtain and tokenize user prompt
     const auto *const user_prompt = env->GetStringUTFChars(juser_prompt, nullptr);
     LOGd("%s: User prompt received: \n%s", __func__, user_prompt);
@@ -478,7 +468,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
 
     // Ensure user prompt doesn't exceed the context size by truncating if necessary.
     const int user_prompt_size = (int) user_tokens.size();
-    const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+    const int max_batch_size = g_ctx_size - OVERFLOW_HEADROOM;
     if (user_prompt_size > max_batch_size) {
         const int skipped_tokens = user_prompt_size - max_batch_size;
         user_tokens.resize(max_batch_size);
@@ -493,7 +483,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
 
     // Update position
     current_position += user_prompt_size;
-    stop_generation_position = current_position + user_prompt_size + n_predict;
+    stop_generation_position = current_position + n_predict;
     return 0;
 }
 
@@ -538,7 +528,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
         jobject /*unused*/
 ) {
     // Infinite text generation via context shifting
-    if (current_position >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+    if (current_position >= g_ctx_size - OVERFLOW_HEADROOM) {
         LOGw("%s: Context full! Shifting...", __func__);
         shift_context();
     }

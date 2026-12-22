@@ -35,7 +35,7 @@ constexpr float DEFAULT_SAMPLER_TEMP    = 0.3f;
 
 static llama_model                      * g_model;
 static llama_context                    * g_context;
-static llama_batch                        g_batch;
+static common_batch                       g_batch;
 static common_chat_templates_ptr          g_chat_templates;
 static common_sampler                   * g_sampler;
 
@@ -99,7 +99,7 @@ static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT
     ctx_params.n_threads_batch = n_threads;
     auto *context = llama_init_from_model(g_model, ctx_params);
     if (context == nullptr) {
-        LOGe("%s: llama_new_context_with_model() returned null)", __func__);
+        LOGe("%s: llama_init_from_model() returned null)", __func__);
     }
     return context;
 }
@@ -117,7 +117,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_prepare(JNIEnv * /*env*/, jobje
     auto *context = init_context(g_model, requested_ctx);
     if (!context) { return 1; }
     g_context = context;
-    g_batch = llama_batch_init(BATCH_SIZE, 0, 1);
+    g_batch = common_batch(context);
     g_chat_templates = common_chat_templates_init(g_model, "");
     g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
     return 0;
@@ -165,18 +165,18 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_benchModel(JNIEnv *env, jobject
     for (nri = 0; nri < nr; nri++) {
         LOGi("Benchmark prompt processing (pp = %d)", pp);
 
-        common_batch_clear(g_batch);
+        common_batch batch(context);
 
         const int n_tokens = pp;
         for (i = 0; i < n_tokens; i++) {
-            common_batch_add(g_batch, 0, i, {0}, false);
+            batch.add(0, i, 0, false);
         }
 
-        g_batch.logits[g_batch.n_tokens - 1] = true;
+        batch.set_output(batch.size() - 1, true);
         llama_memory_clear(llama_get_memory(context), false);
 
         const auto t_pp_start = ggml_time_us();
-        if (llama_decode(context, g_batch) != 0) {
+        if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
             LOGe("llama_decode() failed during prompt processing");
         }
         const auto t_pp_end = ggml_time_us();
@@ -188,12 +188,12 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_benchModel(JNIEnv *env, jobject
         llama_memory_clear(llama_get_memory(context), false);
         const auto t_tg_start = ggml_time_us();
         for (i = 0; i < tg; i++) {
-            common_batch_clear(g_batch);
+            batch.clear();
             for (j = 0; j < pl; j++) {
-                common_batch_add(g_batch, 0, i, {j}, true);
+                batch.add(0, i, j, true);
             }
 
-            if (llama_decode(context, g_batch) != 0) {
+            if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
                 LOGe("llama_decode() failed during text generation");
             }
         }
@@ -260,11 +260,14 @@ constexpr const char *ROLE_ASSISTANT    = "assistant";
 static std::vector<common_chat_msg> chat_msgs;
 static llama_pos system_prompt_position;
 static llama_pos current_position;
+static bool        g_enable_thinking = true;
+static std::string g_last_prompt;
 
 static void reset_long_term_states(const bool clear_kv_cache = true) {
     chat_msgs.clear();
     system_prompt_position = 0;
     current_position = 0;
+    g_last_prompt.clear();
 
     if (clear_kv_cache)
         llama_memory_clear(llama_get_memory(g_context), false);
@@ -291,11 +294,43 @@ static std::string chat_add_and_format(const std::string &role, const std::strin
     common_chat_msg new_msg;
     new_msg.role = role;
     new_msg.content = content;
-    auto formatted = common_chat_format_single(
-            g_chat_templates.get(), chat_msgs, new_msg, role == ROLE_USER, /* use_jinja */ false);
+
+    // 用模型自带的 jinja 模板（Qwen3 等需要它才能正确套 thinking / 工具格式）
+    common_chat_templates_inputs inputs;
+    inputs.messages = chat_msgs;
+    inputs.messages.push_back(new_msg);
+    inputs.add_generation_prompt = (role == ROLE_USER);
+    inputs.use_jinja = true;
+    inputs.enable_thinking = g_enable_thinking;
+
+    const auto params = common_chat_templates_apply(g_chat_templates.get(), inputs);
+    const std::string full = params.prompt.str();
     chat_msgs.push_back(new_msg);
-    LOGi("%s: Formatted and added %s message: \n%s\n", __func__, role.c_str(), formatted.c_str());
-    return formatted;
+
+    // 只返回新增部分，复用已有 KV cache
+    if (full.size() >= g_last_prompt.size() &&
+        full.compare(0, g_last_prompt.size(), g_last_prompt) == 0) {
+        std::string delta = full.substr(g_last_prompt.size());
+        g_last_prompt = full;
+        LOGi("%s: Formatted %s message (+%zu chars)", __func__, role.c_str(), delta.size());
+        return delta;
+    }
+
+    // 模板输出前缀变了（少见）：清 KV 从头解码
+    LOGw("%s: chat template prefix changed, restarting prompt", __func__);
+    llama_memory_clear(llama_get_memory(g_context), true);
+    current_position = 0;
+    system_prompt_position = 0;
+    g_last_prompt = full;
+    return full;
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_nativeSetThinking(JNIEnv * /*env*/, jobject /*unused*/,
+                                                                  jboolean enabled) {
+    g_enable_thinking = enabled;
+    LOGi("%s: enable_thinking = %s", __func__, enabled ? "true" : "false");
 }
 
 /**
@@ -316,7 +351,7 @@ static void reset_short_term_states() {
 
 static int decode_tokens_in_batches(
         llama_context *context,
-        llama_batch &batch,
+        common_batch &batch,
         const llama_tokens &tokens,
         const llama_pos start_pos,
         const bool compute_last_logit = false) {
@@ -324,7 +359,7 @@ static int decode_tokens_in_batches(
     LOGd("%s: Decode %d tokens starting at position %d", __func__, (int) tokens.size(), start_pos);
     for (int i = 0; i < (int) tokens.size(); i += BATCH_SIZE) {
         const int cur_batch_size = std::min((int) tokens.size() - i, BATCH_SIZE);
-        common_batch_clear(batch);
+        batch.clear();
         LOGv("%s: Preparing a batch size of %d starting at: %d", __func__, cur_batch_size, i);
 
         // Shift context if current batch cannot fit into the context
@@ -338,11 +373,11 @@ static int decode_tokens_in_batches(
             const llama_token token_id = tokens[i + j];
             const llama_pos position = start_pos + i + j;
             const bool want_logit = compute_last_logit && (i + j == tokens.size() - 1);
-            common_batch_add(batch, token_id, position, {0}, want_logit);
+            batch.add(token_id, position, 0, want_logit);
         }
 
         // Decode this batch
-        const int decode_result = llama_decode(context, batch);
+        const int decode_result = llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch.get());
         if (decode_result) {
             LOGe("%s: llama_decode failed w/ %d", __func__, decode_result);
             return 1;
@@ -507,9 +542,9 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
     common_sampler_accept(g_sampler, new_token_id, true);
 
     // Populate the batch with new token, then decode
-    common_batch_clear(g_batch);
-    common_batch_add(g_batch, new_token_id, current_position, {0}, true);
-    if (llama_decode(g_context, g_batch) != 0) {
+    g_batch.clear();
+    g_batch.add(new_token_id, current_position, 0, true);
+    if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
         LOGe("%s: llama_decode() failed for generated token", __func__);
         return nullptr;
     }
@@ -554,7 +589,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_unload(JNIEnv * /*unused*/, job
     // Free up resources
     common_sampler_free(g_sampler);
     g_chat_templates.reset();
-    llama_batch_free(g_batch);
+    g_batch = common_batch();
     llama_free(g_context);
     llama_model_free(g_model);
 }

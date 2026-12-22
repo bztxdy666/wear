@@ -33,6 +33,12 @@ interface InferenceEngine {
     suspend fun setSystemPrompt(systemPrompt: String)
 
     /**
+     * 开关模型的"思考"（chat template 的 enable_thinking）。
+     * 建议在 loadModel 之后、sendUserPrompt 之前调用。
+     */
+    suspend fun setThinkingEnabled(enabled: Boolean)
+
+    /**
      * Sends a user prompt to the loaded model and returns a Flow of generated tokens.
      */
     fun sendUserPrompt(message: String, predictLength: Int = DEFAULT_PREDICT_LENGTH): Flow<String>

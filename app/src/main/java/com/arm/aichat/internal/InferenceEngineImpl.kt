@@ -92,6 +92,15 @@ internal class InferenceEngineImpl private constructor(
     private external fun prepare(nCtx: Int): Int
 
     @FastNative
+    private external fun nativeSetThinking(enabled: Boolean)
+
+    override suspend fun setThinkingEnabled(enabled: Boolean) =
+        withContext(llamaDispatcher) {
+            Log.i(TAG, "setThinkingEnabled($enabled)")
+            nativeSetThinking(enabled)
+        }
+
+    @FastNative
     private external fun systemInfo(): String
 
     @FastNative

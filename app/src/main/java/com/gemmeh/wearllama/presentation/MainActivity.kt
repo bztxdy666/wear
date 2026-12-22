@@ -306,7 +306,7 @@ data class ChatMessage(
     val thinking: String = "",
 )
 
-/** 把 <think>…</think> 拆成 (思维链, 正文) */
+/** 把 <think>…</think> 拆成 (思维链, 正文)。Qwen3 的模板会预填 <think>，输出里可能只有 </think> */
 private fun splitThinking(raw: String): Pair<String, String> {
     val start = raw.indexOf("<think>")
     val end = raw.indexOf("</think>")
@@ -314,6 +314,7 @@ private fun splitThinking(raw: String): Pair<String, String> {
         start >= 0 && end > start ->
             raw.substring(start + 7, end).trim() to raw.substring(end + 8).trimStart()
         start >= 0 && end < 0 -> raw.substring(start + 7).trim() to ""
+        end >= 0 -> raw.substring(0, end).trim() to raw.substring(end + 8).trimStart()
         else -> "" to raw
     }
 }

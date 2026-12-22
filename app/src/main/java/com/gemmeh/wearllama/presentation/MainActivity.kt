@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
     private val contextSize = mutableStateOf(InferenceEngine.DEFAULT_CONTEXT_SIZE)
     private val thinkingEnabled = mutableStateOf(true)
     private val threads = mutableStateOf(0)
+    private val predictLength = mutableStateOf(1024)
 
     private lateinit var engine: InferenceEngine
     private var currentModelId: String? = null
@@ -89,6 +90,8 @@ class MainActivity : ComponentActivity() {
             .getBoolean(KEY_THINKING, true)
         threads.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getInt(KEY_THREADS, 0)
+        predictLength.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getInt(KEY_PREDICT, 1024)
 
         setContent {
             val modelUi by modelLoadViewModel.uiState.collectAsState()
@@ -117,6 +120,8 @@ class MainActivity : ComponentActivity() {
                         onResetTap = { resetConversation() },
                         thinkingEnabled = thinkingEnabled.value,
                         onThinkingTap = { toggleThinking() },
+                        predictLength = predictLength.value,
+                        onPredictTap = { cyclePredictLength() },
                     )
                 }
             }
@@ -211,7 +216,7 @@ class MainActivity : ComponentActivity() {
                 if (!wakeLock.isHeld) wakeLock.acquire(10 * 60 * 1000L)
                 engine.setThinkingEnabled(thinkingEnabled.value)
                 val sb = StringBuilder()
-                engine.sendUserPrompt(userText, predictLength = 1024)
+                engine.sendUserPrompt(userText, predictLength = predictLength.value)
                     .onCompletion { withContext(Dispatchers.Main) { isGenerating.value = false } }
                     .collect { token ->
                         sb.append(token)
@@ -280,6 +285,16 @@ class MainActivity : ComponentActivity() {
             .apply()
     }
 
+    private fun cyclePredictLength() {
+        val options = PREDICT_OPTIONS
+        val current = options.indexOf(predictLength.value).takeIf { it >= 0 } ?: 0
+        val next = options[(current + 1) % options.size]
+        predictLength.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putInt(KEY_PREDICT, next)
+            .apply()
+    }
+
     private fun toggleThinking() {
         val next = !thinkingEnabled.value
         thinkingEnabled.value = next
@@ -311,8 +326,10 @@ class MainActivity : ComponentActivity() {
         private const val KEY_CONTEXT_SIZE = "context_size"
         private const val KEY_THINKING = "thinking"
         private const val KEY_THREADS = "threads"
+        private const val KEY_PREDICT = "predict_length"
         private val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384)
         private val THREAD_OPTIONS = listOf(0, 2, 3, 4, 6, 8)
+        private val PREDICT_OPTIONS = listOf(256, 512, 1024, 2048, 4096)
     }
 }
 
@@ -348,6 +365,8 @@ private fun WearChatScreen(
     onResetTap: () -> Unit,
     thinkingEnabled: Boolean = true,
     onThinkingTap: () -> Unit = {},
+    predictLength: Int = 1024,
+    onPredictTap: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
     val title = remember(loading, isGenerating) {
@@ -419,6 +438,14 @@ private fun WearChatScreen(
                         enabled = !loading && !isGenerating,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) { Text(if (thinkingEnabled) "思考: 开" else "思考: 关") }
+                }
+
+                item {
+                    Button(
+                        onClick = onPredictTap,
+                        enabled = !loading && !isGenerating,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) { Text("长度: $predictLength") }
                 }
 
                 item {

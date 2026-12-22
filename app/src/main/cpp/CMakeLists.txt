@@ -21,7 +21,7 @@ add_subdirectory(llama.cpp)
 # Our own native library — currently just a placeholder.
 # We'll fill it in with JNI code in the next phase.
 add_library(ai-chat SHARED
-        llama.cpp/examples/llama.android/lib/src/main/cpp/ai_chat.cpp
+        ai_chat.cpp
 )
 
 target_include_directories(ai-chat PRIVATE

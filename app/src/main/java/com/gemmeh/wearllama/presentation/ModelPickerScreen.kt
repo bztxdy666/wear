@@ -26,6 +26,8 @@ fun ModelPickerScreen(
     pickerMessage: String?,
     onModelTap: (String) -> Unit,
     onImportTap: () -> Unit = {},
+    contextSize: Int = 8192,
+    onContextSizeTap: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
 
@@ -60,6 +62,16 @@ fun ModelPickerScreen(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
                         Text("Scan /sdcard/WearLlama")
+                    }
+                }
+
+                item {
+                    Button(
+                        onClick = onContextSizeTap,
+                        enabled = activeDownloadModelId == null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) {
+                        Text("Context: $contextSize tokens (tap to change)")
                     }
                 }
 

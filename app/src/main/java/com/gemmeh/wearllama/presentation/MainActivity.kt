@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
     private val isGenerating = mutableStateOf(false)
     private val pickerMessage = mutableStateOf<String?>(null)
     private val screen = mutableStateOf<ScreenState>(ScreenState.Picker)
+    private val contextSize = mutableStateOf(InferenceEngine.DEFAULT_CONTEXT_SIZE)
 
     private lateinit var engine: InferenceEngine
     private var currentModelId: String? = null
@@ -80,6 +81,9 @@ class MainActivity : ComponentActivity() {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WearLlama:InferenceWakeLock")
 
+        contextSize.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getInt(KEY_CONTEXT_SIZE, InferenceEngine.DEFAULT_CONTEXT_SIZE)
+
         setContent {
             val modelUi by modelLoadViewModel.uiState.collectAsState()
             WearLlamaTheme {
@@ -91,6 +95,8 @@ class MainActivity : ComponentActivity() {
                         pickerMessage = pickerMessage.value,
                         onModelTap = { modelId -> onModelSelected(modelId) },
                         onImportTap = { requestStorageAndScan() },
+                        contextSize = contextSize.value,
+                        onContextSizeTap = { cycleContextSize() },
                     )
 
                     ScreenState.Chat -> WearChatScreen(
@@ -129,7 +135,7 @@ class MainActivity : ComponentActivity() {
                     screen.value = ScreenState.Chat
                 }
 
-                engine.loadModel(modelPath)
+                engine.loadModel(modelPath, contextSize.value)
                 currentModelId = modelId
                 currentModelPath = modelPath
 
@@ -223,7 +229,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 engine.cleanUp()
-                engine.loadModel(requireNotNull(currentModelPath))
+                engine.loadModel(requireNotNull(currentModelPath), contextSize.value)
 
                 withContext(Dispatchers.Main) {
                     messages.clear()
@@ -238,6 +244,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun cycleContextSize() {
+        val options = CONTEXT_SIZE_OPTIONS
+        val current = options.indexOf(contextSize.value).takeIf { it >= 0 } ?: 0
+        val next = options[(current + 1) % options.size]
+        contextSize.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putInt(KEY_CONTEXT_SIZE, next)
+            .apply()
     }
 
     override fun onStop() {
@@ -256,6 +272,12 @@ class MainActivity : ComponentActivity() {
         }
         if (wakeLock.isHeld) wakeLock.release()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "wearllama"
+        private const val KEY_CONTEXT_SIZE = "context_size"
+        private val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384)
     }
 }
 

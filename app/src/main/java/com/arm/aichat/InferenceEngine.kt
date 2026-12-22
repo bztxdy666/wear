@@ -21,7 +21,11 @@ interface InferenceEngine {
      *
      * @throws UnsupportedArchitectureException if model architecture not supported
      */
-    suspend fun loadModel(pathToModel: String)
+    /**
+     * @param contextSize n_ctx for the llama context. 0 (default) lets the native side pick
+     *                    [DEFAULT_CONTEXT_SIZE].
+     */
+    suspend fun loadModel(pathToModel: String, contextSize: Int = 0)
 
     /**
      * Sends a system prompt to the loaded model
@@ -71,6 +75,7 @@ interface InferenceEngine {
 
     companion object {
         const val DEFAULT_PREDICT_LENGTH = 1024
+        const val DEFAULT_CONTEXT_SIZE = 8192
     }
 }
 

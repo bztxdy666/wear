@@ -20,7 +20,9 @@ Three models are available, downloaded on demand from Hugging Face:
 
 Gemmeh is my own toy model, trained from scratch based on Gemma3 architecture. Project repo: [Ni-co-la-s/gemmeh](https://github.com/Ni-co-la-s/gemmeh).
 
-Because Gemmeh has some deviations from Gemma3, the app uses my custom fork of llama.cpp: [Ni-co-la-s/llama.cpp-gemmeh](https://github.com/Ni-co-la-s/llama.cpp-gemmeh).
+Native engine: upstream [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (latest master, so newer architectures like Qwen3 work). `app/src/main/cpp/ai_chat.cpp` is a vendored copy of `examples/llama.android/.../ai_chat.cpp` with two local patches: an adjustable `n_ctx` passed into `prepare()`, and prompt building via `common_chat_templates_apply` with `enable_thinking` (the "思考" toggle).
+
+Note: the old Gemmeh model relied on a custom llama.cpp fork and is no longer supported.
 
 Input is via the system speech recognizer (keyboard as backup).
 

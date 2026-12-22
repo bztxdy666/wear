@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private val pickerMessage = mutableStateOf<String?>(null)
     private val screen = mutableStateOf<ScreenState>(ScreenState.Picker)
     private val contextSize = mutableStateOf(InferenceEngine.DEFAULT_CONTEXT_SIZE)
+    private val thinkingEnabled = mutableStateOf(true)
 
     private lateinit var engine: InferenceEngine
     private var currentModelId: String? = null
@@ -83,6 +84,8 @@ class MainActivity : ComponentActivity() {
 
         contextSize.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getInt(KEY_CONTEXT_SIZE, InferenceEngine.DEFAULT_CONTEXT_SIZE)
+        thinkingEnabled.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(KEY_THINKING, true)
 
         setContent {
             val modelUi by modelLoadViewModel.uiState.collectAsState()
@@ -107,6 +110,8 @@ class MainActivity : ComponentActivity() {
                         isGenerating = isGenerating.value,
                         onMicTap = { launchSpeechRecognizer() },
                         onResetTap = { resetConversation() },
+                        thinkingEnabled = thinkingEnabled.value,
+                        onThinkingTap = { toggleThinking() },
                     )
                 }
             }
@@ -198,13 +203,16 @@ class MainActivity : ComponentActivity() {
         generationJob = lifecycleScope.launch(Dispatchers.IO) {
             try {
                 if (!wakeLock.isHeld) wakeLock.acquire(10 * 60 * 1000L)
+                engine.setThinkingEnabled(thinkingEnabled.value)
                 val sb = StringBuilder()
                 engine.sendUserPrompt(userText, predictLength = 1024)
                     .onCompletion { withContext(Dispatchers.Main) { isGenerating.value = false } }
                     .collect { token ->
                         sb.append(token)
+                        val (thinking, answer) = splitThinking(sb.toString())
                         withContext(Dispatchers.Main) {
-                            messages[assistantIndex] = ChatMessage(sb.toString(), isUser = false)
+                            messages[assistantIndex] =
+                                ChatMessage(answer, isUser = false, thinking = thinking)
                         }
                     }
             } catch (t: Throwable) {
@@ -256,6 +264,14 @@ class MainActivity : ComponentActivity() {
             .apply()
     }
 
+    private fun toggleThinking() {
+        val next = !thinkingEnabled.value
+        thinkingEnabled.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putBoolean(KEY_THINKING, next)
+            .apply()
+    }
+
     override fun onStop() {
         generationJob?.cancel()
         super.onStop()
@@ -277,6 +293,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val PREFS_NAME = "wearllama"
         private const val KEY_CONTEXT_SIZE = "context_size"
+        private const val KEY_THINKING = "thinking"
         private val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384)
     }
 }
@@ -286,7 +303,20 @@ private enum class ScreenState { Picker, Chat }
 data class ChatMessage(
     val text: String,
     val isUser: Boolean,
+    val thinking: String = "",
 )
+
+/** 把 <think>…</think> 拆成 (思维链, 正文) */
+private fun splitThinking(raw: String): Pair<String, String> {
+    val start = raw.indexOf("<think>")
+    val end = raw.indexOf("</think>")
+    return when {
+        start >= 0 && end > start ->
+            raw.substring(start + 7, end).trim() to raw.substring(end + 8).trimStart()
+        start >= 0 && end < 0 -> raw.substring(start + 7).trim() to ""
+        else -> "" to raw
+    }
+}
 
 @Composable
 private fun WearChatScreen(
@@ -297,6 +327,8 @@ private fun WearChatScreen(
     isGenerating: Boolean,
     onMicTap: () -> Unit,
     onResetTap: () -> Unit,
+    thinkingEnabled: Boolean = true,
+    onThinkingTap: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
     val title = remember(loading, isGenerating) {
@@ -339,6 +371,13 @@ private fun WearChatScreen(
                 }
 
                 items(messages) { msg ->
+                    if (msg.thinking.isNotBlank()) {
+                        Text(
+                            text = "💭 " + msg.thinking,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        )
+                    }
                     val prefix = if (msg.isUser) "You: " else "AI: "
                     Text(
                         text = prefix + msg.text,
@@ -353,6 +392,14 @@ private fun WearChatScreen(
                         enabled = !loading && !isGenerating,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) { Text("Speak") }
+                }
+
+                item {
+                    Button(
+                        onClick = onThinkingTap,
+                        enabled = !loading && !isGenerating,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) { Text(if (thinkingEnabled) "思考: 开" else "思考: 关") }
                 }
 
                 item {

@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -115,6 +116,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val modelUi by modelLoadViewModel.uiState.collectAsState()
+            BackHandler(enabled = screen.value != ScreenState.Picker) {
+                if (screen.value == ScreenState.Chat) {
+                    generationJob?.cancel()
+                    isGenerating.value = false
+                }
+                screen.value = ScreenState.Picker
+            }
             WearLlamaTheme {
                 when (screen.value) {
                     ScreenState.Picker -> ModelPickerScreen(
@@ -260,7 +268,7 @@ class MainActivity : ComponentActivity() {
 
         generationJob = lifecycleScope.launch(Dispatchers.IO) {
             try {
-                if (!wakeLock.isHeld) wakeLock.acquire(10 * 60 * 1000L)
+                if (!wakeLock.isHeld) wakeLock.acquire(30 * 60 * 1000L)
                 engine.setThinkingEnabled(thinkingEnabled.value)
                 val sb = StringBuilder()
                 engine.sendUserPrompt(userText, predictLength = predictLength.value)
@@ -416,7 +424,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        generationJob?.cancel()
+        // 熄屏 / 切后台时不取消生成，靠 PARTIAL_WAKE_LOCK 继续跑
         super.onStop()
     }
 

@@ -1,4 +1,4 @@
-# 腕语（原 WearLlama）
+# WearLlama
 
 在 Wear OS 手表上**完全离线**运行的本地大模型聊天助手：llama.cpp 原生推理 + 中文优化 + 本地知识库（RAG）。2GB 内存的手表也能跑，实测机型 Galaxy Watch 7。
 

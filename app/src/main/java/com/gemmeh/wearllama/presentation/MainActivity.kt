@@ -750,7 +750,7 @@ private fun WearChatScreen(
     val context = LocalContext.current
     val title = remember(loading, isGenerating) {
         when {
-            loading -> "WearLlama"
+            loading -> "腕语"
             isGenerating -> "生成中…"
             else -> "就绪"
         }

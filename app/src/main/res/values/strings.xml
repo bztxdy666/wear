@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">WearLlama</string>
+    <string name="app_name">腕语</string>
     <string name="hello_world">Hello, %1$s!</string>
 </resources>

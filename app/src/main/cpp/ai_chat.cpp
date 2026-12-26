@@ -35,6 +35,14 @@ static int      g_ctx_size              = DEFAULT_CONTEXT_SIZE;
 constexpr int   OVERFLOW_HEADROOM       = 4;
 constexpr int   BATCH_SIZE              = 512;
 constexpr float DEFAULT_SAMPLER_TEMP    = 0.3f;
+constexpr float DEFAULT_TOP_P           = 0.95f;
+constexpr int   DEFAULT_TOP_K           = 40;
+constexpr float DEFAULT_REPEAT_PENALTY  = 1.0f;
+
+static float    g_sampler_temp     = DEFAULT_SAMPLER_TEMP;
+static float    g_sampler_top_p    = DEFAULT_TOP_P;
+static int      g_sampler_top_k    = DEFAULT_TOP_K;
+static float    g_sampler_penalty  = DEFAULT_REPEAT_PENALTY;
 
 static llama_model                      * g_model;
 static llama_context                    * g_context;
@@ -111,7 +119,11 @@ static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT
 
 static common_sampler *new_sampler(float temp) {
     common_params_sampling sparams;
-    sparams.temp = temp;
+    sparams.temp = temp > 0.0f ? temp : g_sampler_temp;
+    sparams.top_p = g_sampler_top_p;
+    sparams.top_k = g_sampler_top_k;
+    sparams.penalty_repeat = g_sampler_penalty;
+    sparams.penalty_last_n = g_sampler_penalty > 1.0f ? 64 : 0;
     return common_sampler_init(g_model, sparams);
 }
 
@@ -328,6 +340,23 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_nativeSetThreads(JNIEnv * /*env
     // 0 = 自动；否则 clamp 到 1..16，下一次 prepare() 生效
     g_n_threads_override = n_threads <= 0 ? 0 : std::min(std::max(n_threads, 1), 16);
     LOGi("%s: n_threads override = %d", __func__, g_n_threads_override);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_nativeSetSamplerParams(
+        JNIEnv * /*env*/, jobject /*unused*/,
+        jfloat temp, jfloat top_p, jint top_k, jfloat penalty) {
+    g_sampler_temp    = temp > 0.0f ? temp : DEFAULT_SAMPLER_TEMP;
+    g_sampler_top_p   = (top_p > 0.0f && top_p <= 1.0f) ? top_p : DEFAULT_TOP_P;
+    g_sampler_top_k   = top_k >= 0 ? (int) top_k : DEFAULT_TOP_K;
+    g_sampler_penalty = penalty >= 1.0f ? penalty : 1.0f;
+    LOGi("%s: temp=%.2f top_p=%.2f top_k=%d penalty=%.2f",
+         __func__, g_sampler_temp, g_sampler_top_p, g_sampler_top_k, g_sampler_penalty);
+    if (g_sampler != nullptr) {
+        common_sampler_free(g_sampler);
+        g_sampler = new_sampler(g_sampler_temp);
+    }
 }
 
 /**

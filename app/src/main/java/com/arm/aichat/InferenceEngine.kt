@@ -48,6 +48,9 @@ interface InferenceEngine {
      */
     suspend fun setSamplerParams(temp: Float, topP: Float, topK: Int, penalty: Float)
 
+    /** 立刻中断正在进行的生成 */
+    fun cancelGeneration()
+
     /**
      * Sends a user prompt to the loaded model and returns a Flow of generated tokens.
      */

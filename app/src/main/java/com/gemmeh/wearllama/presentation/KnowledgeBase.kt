@@ -19,7 +19,8 @@ import java.io.File
  *
  * 文档来源（用户自己填）：
  *  1. /sdcard/WearLlama/知识库/ （App 启动时自动新建，adb push / 文件管理器直接丢）
- *  2. filesDir/kb/             （App 内部目录，兼容旧路径 /sdcard/WearLlama/kb/）
+ *  2. /sdcard/WearLlama/        （直接和 .gguf 模型放同一个文件夹也行，只挑 txt/md）
+ *  3. filesDir/kb/             （App 内部目录，兼容旧路径 /sdcard/WearLlama/kb/）
  *  支持的扩展名：txt / md / markdown / text，UTF-8 编码，单个文件 <= 1.5MB。
  */
 data class KbChunk(
@@ -87,10 +88,12 @@ class KnowledgeBase(private val context: Context) {
     fun embeddingModelFile(): File =
         File(File(context.filesDir, "embed").also { it.mkdirs() }, EMBED_MODEL_FILE)
 
-    /** 待索引的文档列表（外部「知识库」目录 + 内部目录 + 旧 kb 目录） */
+    /** 待索引的文档列表（外部「知识库」目录 + 模型根目录 + 内部目录 + 旧 kb 目录） */
     fun listDocs(): List<File> {
         val legacy = File(LEGACY_KB_DIR).takeIf { it.isDirectory }
-        val dirs = listOfNotNull(externalKbDir(), internalKbDir(), legacy)
+        // 和模型放同一个文件夹（/sdcard/WearLlama 根目录）也认，只按扩展名挑 txt/md，不会碰 .gguf
+        val modelsRoot = File(EXTERNAL_KB_DIR).parentFile?.takeIf { it.isDirectory }
+        val dirs = listOfNotNull(externalKbDir(), modelsRoot, internalKbDir(), legacy)
         return dirs
             .flatMap { dir -> dir.listFiles().orEmpty().asList() }
             .filter { it.isFile && it.extension.lowercase() in DOC_EXTENSIONS && it.length() > 0L }

@@ -18,8 +18,8 @@ import java.io.File
  *  提问时：问题向量化 -> 余弦 top-k -> 拼成 prompt
  *
  * 文档来源（用户自己填）：
- *  1. /sdcard/WearLlama/kb/   （外部目录，adb push / 文件管理器直接丢）
- *  2. filesDir/kb/            （App 内部目录）
+ *  1. /sdcard/WearLlama/知识库/ （App 启动时自动新建，adb push / 文件管理器直接丢）
+ *  2. filesDir/kb/             （App 内部目录，兼容旧路径 /sdcard/WearLlama/kb/）
  *  支持的扩展名：txt / md / markdown / text，UTF-8 编码，单个文件 <= 1.5MB。
  */
 data class KbChunk(
@@ -67,7 +67,11 @@ class KnowledgeBase(private val context: Context) {
         const val MAX_CHUNKS = 1500
         const val MAX_DOC_BYTES = 1_500_000L
 
-        const val EXTERNAL_KB_DIR = "/sdcard/WearLlama/kb"
+        /** 外部知识库目录：App 启动时自动新建，用户把 .txt/.md 丢进去即可 */
+        const val EXTERNAL_KB_DIR = "/sdcard/WearLlama/知识库"
+
+        /** 旧路径，保留兼容：存在的话也一起扫 */
+        private const val LEGACY_KB_DIR = "/sdcard/WearLlama/kb"
 
         private const val MAGIC = 0x4B423031 // "KB01"
         private const val VERSION = 1
@@ -83,9 +87,10 @@ class KnowledgeBase(private val context: Context) {
     fun embeddingModelFile(): File =
         File(File(context.filesDir, "embed").also { it.mkdirs() }, EMBED_MODEL_FILE)
 
-    /** 待索引的文档列表（外部目录 + 内部目录） */
+    /** 待索引的文档列表（外部「知识库」目录 + 内部目录 + 旧 kb 目录） */
     fun listDocs(): List<File> {
-        val dirs = listOf(externalKbDir(), internalKbDir())
+        val legacy = File(LEGACY_KB_DIR).takeIf { it.isDirectory }
+        val dirs = listOfNotNull(externalKbDir(), internalKbDir(), legacy)
         return dirs
             .flatMap { dir -> dir.listFiles().orEmpty().asList() }
             .filter { it.isFile && it.extension.lowercase() in DOC_EXTENSIONS && it.length() > 0L }

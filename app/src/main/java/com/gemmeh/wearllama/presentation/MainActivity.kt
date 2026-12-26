@@ -544,7 +544,7 @@ class MainActivity : ComponentActivity() {
                 kbStatus.value = if (meta != null && meta.chunkCount > 0) {
                     "已索引 ${meta.fileCount} 文件 / ${meta.chunkCount} 段 · 当前 $docs 个文件"
                 } else {
-                    "未索引 · 发现 $docs 个文件（.txt/.md 放 /sdcard/WearLlama/kb）"
+                    "未索引 · 发现 $docs 个文件（.txt/.md 放 /sdcard/WearLlama/知识库）"
                 }
             }
         }
@@ -561,7 +561,7 @@ class MainActivity : ComponentActivity() {
                 if (docs.isEmpty()) {
                     runOnUiThread {
                         kbBusy.value = false
-                        kbStatus.value = "没有文档：把 .txt/.md 放进 /sdcard/WearLlama/kb"
+                        kbStatus.value = "没有文档：把 .txt/.md 放进 /sdcard/WearLlama/知识库"
                     }
                     return@launch
                 }

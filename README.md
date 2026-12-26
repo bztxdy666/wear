@@ -71,11 +71,11 @@ The first APK build takes longer because llama.cpp builds from source. Increment
 给 1B 模型外挂一个本地知识库，让它可以回答训练数据里没有的内容（模型本身不用换、不用微调）。
 
 ### 怎么用
-1. **放文档**：把 `.txt` / `.md`（UTF-8，单文件 ≤ 1.5MB）放到 `/sdcard/WearLlama/kb/`，例如
+1. **放文档**：把 `.txt` / `.md`（UTF-8，单文件 ≤ 1.5MB）放到 `/sdcard/WearLlama/知识库/`，例如
    ```bash
-   adb push 我的笔记.md /sdcard/WearLlama/kb/
+   adb push 我的笔记.md /sdcard/WearLlama/知识库/
    ```
-   App 启动时会自动创建这个目录；也可以放 `filesDir/kb/`（App 私有目录）。
+   App 启动时会自动新建「知识库」文件夹，把文件丢进去就行；也可以放 `filesDir/kb/`（App 私有目录），旧目录 `/sdcard/WearLlama/kb/` 也会被一起扫描。
 2. **建索引**：打开 App → 模型选择页 → 「本地知识库」→ 点 **重建知识库索引**。
    - 首次会自动下载向量模型 `bge-small-zh-v1.5-q8_0.gguf`（约 25MB，512 维，中文）到 `filesDir/embed/`；
    - 然后切块（每块 ≤ 240 字，重叠 40 字）并逐块向量化，进度显示为 `索引中 x/y 段`；

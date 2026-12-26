@@ -52,8 +52,12 @@ class KnowledgeBase(private val context: Context) {
 
     companion object {
         const val EMBED_MODEL_FILE = "bge-small-zh-v1.5-q8_0.gguf"
-        const val EMBED_MODEL_URL =
-            "https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/main/bge-small-zh-v1.5-q8_0.gguf"
+
+        /** 下载源：优先国内可访问的 hf-mirror，失败再回退官方 huggingface */
+        val EMBED_MODEL_URLS = listOf(
+            "https://hf-mirror.com/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/main/bge-small-zh-v1.5-q8_0.gguf",
+            "https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/main/bge-small-zh-v1.5-q8_0.gguf",
+        )
         const val EMBED_DIM = 512
 
         /** 每块最大字符数（中文约 1 字 ≈ 1 token，留足余量给 bge 的 512 token 上限） */
@@ -222,60 +226,94 @@ class KnowledgeBase(private val context: Context) {
         return sb.toString()
     }
 
-    /** 下载 embedding 模型（约 25MB）到 filesDir/embed/，已存在则直接返回 */
+    /**
+     * 准备 embedding 模型（约 25MB，bge-small-zh-v1.5-q8_0.gguf）到 filesDir/embed/：
+     *  1. 已存在 → 直接用
+     *  2. 用户手动推到 /sdcard/WearLlama/ 或 /sdcard/WearLlama/知识库/ 的 → 直接拷进来
+     *  3. 都没有 → 联网下载：先 hf-mirror.com（国内可访问），失败再回退 huggingface.co
+     */
     suspend fun ensureEmbeddingModel(onProgress: (Int) -> Unit = {}): File = withContext(Dispatchers.IO) {
         val target = embeddingModelFile()
         if (target.exists() && target.length() > 1_000_000L) {
             onProgress(100)
             return@withContext target
         }
-        val part = File(target.absolutePath + ".part")
 
+        // 2) 外部手动放入的模型文件：拷到 filesDir/embed/
+        val external = externalEmbeddingCandidates().firstOrNull { it.exists() && it.length() > 1_000_000L }
+        if (external != null) {
+            val tmp = File(target.absolutePath + ".copy")
+            try {
+                external.inputStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output) } }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) throw IllegalStateException("Failed to copy embedding model")
+                onProgress(100)
+                return@withContext target
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
+            }
+        }
+
+        // 3) 联网下载：多个源依次尝试
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WearLlama:EmbedDownloadWakeLock")
         try {
             wakeLock.acquire(30 * 60 * 1000L)
-
-            val request = Request.Builder().url(EMBED_MODEL_URL).build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("HTTP ${response.code}")
-                }
-                val body = response.body ?: throw IllegalStateException("Empty response body")
-                val total = body.contentLength().takeIf { it > 0L }
-                var done = 0L
-                var lastEmitAt = 0L
-                body.byteStream().use { input ->
-                    part.outputStream().use { output ->
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            done += read
-                            if (total != null) {
-                                val now = System.currentTimeMillis()
-                                if (now - lastEmitAt >= 200L) {
-                                    onProgress(((done * 100L) / total).toInt().coerceIn(0, 99))
-                                    lastEmitAt = now
-                                }
-                            }
-                        }
-                        output.flush()
-                    }
+            var lastError: Throwable? = null
+            for (url in EMBED_MODEL_URLS) {
+                val part = File(target.absolutePath + ".part")
+                try {
+                    downloadEmbeddingModel(url, part, onProgress)
+                    if (part.length() <= 0L) throw IllegalStateException("Empty embedding model")
+                    if (target.exists()) target.delete()
+                    if (!part.renameTo(target)) throw IllegalStateException("Failed to finalize embedding model")
+                    onProgress(100)
+                    return@withContext target
+                } catch (t: Throwable) {
+                    part.delete()
+                    lastError = t
                 }
             }
-
-            if (part.length() <= 0L) throw IllegalStateException("Empty embedding model")
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) throw IllegalStateException("Failed to finalize embedding model")
-            onProgress(100)
-            target
-        } catch (t: Throwable) {
-            part.delete()
-            throw t
+            throw lastError ?: IllegalStateException("下载向量模型失败")
         } finally {
             if (wakeLock.isHeld) wakeLock.release()
+        }
+    }
+
+    /** 用户手动推到外部的向量模型候选位置：/sdcard/WearLlama/ 或 /sdcard/WearLlama/知识库/ */
+    private fun externalEmbeddingCandidates(): List<File> = listOfNotNull(
+        File(EXTERNAL_KB_DIR).parentFile?.let { File(it, EMBED_MODEL_FILE) },
+        File(EXTERNAL_KB_DIR, EMBED_MODEL_FILE),
+    )
+
+    private fun downloadEmbeddingModel(url: String, part: File, onProgress: (Int) -> Unit) {
+        val request = Request.Builder().url(url).build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code} @ $url")
+            val body = response.body ?: throw IllegalStateException("Empty response body")
+            val total = body.contentLength().takeIf { it > 0L }
+            var done = 0L
+            var lastEmitAt = 0L
+            body.byteStream().use { input ->
+                part.outputStream().use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        done += read
+                        if (total != null) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitAt >= 200L) {
+                                onProgress(((done * 100L) / total).toInt().coerceIn(0, 99))
+                                lastEmitAt = now
+                            }
+                        }
+                    }
+                    output.flush()
+                }
+            }
         }
     }
 

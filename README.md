@@ -33,6 +33,8 @@
 - **放文档**：把 `.txt` / `.md`（UTF-8，单文件 ≤ 1.5MB）丢进 `/sdcard/WearLlama/知识库/` —— App 启动时会**自动新建**这个文件夹；同时兼容旧目录 `/sdcard/WearLlama/kb/` 和内部 `filesDir/kb/`
 - **建索引**：模型选择页「本地知识库」→ 点「**重建知识库索引**」
   - 首次自动下载中文向量模型 `bge-small-zh-v1.5-q8_0.gguf`（约 25MB，512 维，CLS pooling）到 `filesDir/embed/`
+    - 下载源优先走国内可访问的镜像 `hf-mirror.com`，失败再回退 `huggingface.co`
+    - 网络实在不通时也可以手动放置：把 `bge-small-zh-v1.5-q8_0.gguf` 推到 `/sdcard/WearLlama/`（或 `/sdcard/WearLlama/知识库/`），再点「重建知识库索引」会自动识别并拷贝，不再联网下载
   - 按中文标点 / 换行分句切块：每块 ≤ 240 字、相邻块重叠 40 字、最多 1500 段
   - 逐块向量化（走 llama.cpp 原生 embedding），进度显示 `索引中 x/y 段`
   - 索引存到 `filesDir/kb/index.bin`（含来源文件名、正文、512 维向量），重启直接可用

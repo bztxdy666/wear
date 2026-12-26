@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
                         onPredictTap = { cyclePredictLength() },
                         inputText = inputText.value,
                         onInputChange = { inputText.value = it },
+                        onStopTap = { stopGeneration() },
                         onSendTap = {
                             val text = inputText.value.trim()
                             if (text.isNotEmpty()) {
@@ -282,6 +283,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
             } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 withContext(Dispatchers.Main) {
                     errorText.value = "生成失败：${t.message ?: t::class.java.simpleName}"
                     isGenerating.value = false
@@ -290,6 +292,19 @@ class MainActivity : ComponentActivity() {
                 if (wakeLock.isHeld) wakeLock.release()
             }
         }
+    }
+
+    private fun stopGeneration() {
+        if (::engine.isInitialized) {
+            try {
+                engine.cancelGeneration()
+            } catch (_: Throwable) {
+            }
+        }
+        generationJob?.cancel()
+        generationJob = null
+        isGenerating.value = false
+        loading.value = false
     }
 
     private fun resetConversation() {
@@ -497,6 +512,7 @@ private fun WearChatScreen(
     inputText: String = "",
     onInputChange: (String) -> Unit = {},
     onSendTap: () -> Unit = {},
+    onStopTap: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
     val title = remember(loading, isGenerating) {
@@ -596,6 +612,15 @@ private fun WearChatScreen(
                             enabled = !loading && !isGenerating && inputText.isNotBlank(),
                             modifier = Modifier.weight(1f),
                         ) { Text("发送") }
+                    }
+                }
+
+                if (isGenerating) {
+                    item {
+                        Button(
+                            onClick = onStopTap,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        ) { Text("停止生成") }
                     }
                 }
 

@@ -366,7 +366,7 @@ class MainActivity : ComponentActivity() {
                         if (embedFile.exists() && kb.loadIndex()) {
                             val dim = engine.loadEmbedModel(embedFile.absolutePath)
                             if (dim > 0) {
-                                val hits = kb.search(userText) { text -> engine.embed(text) }
+                                val hits = kb.search(userText, embed = { text -> engine.embed(text) })
                                 if (hits.isNotEmpty()) {
                                     promptForModel = kb.buildPrompt(userText, hits)
                                     val sources = hits.map { it.chunk.source }.distinct().joinToString("、")

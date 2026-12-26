@@ -110,6 +110,20 @@ internal class InferenceEngineImpl private constructor(
         }
 
     @FastNative
+    private external fun nativeSetSamplerParams(
+        temp: Float,
+        top_p: Float,
+        top_k: Int,
+        penalty: Float,
+    )
+
+    override suspend fun setSamplerParams(temp: Float, topP: Float, topK: Int, penalty: Float) =
+        withContext(llamaDispatcher) {
+            Log.i(TAG, "setSamplerParams(temp=$temp, topP=$topP, topK=$topK, penalty=$penalty)")
+            nativeSetSamplerParams(temp, topP, topK, penalty)
+        }
+
+    @FastNative
     private external fun systemInfo(): String
 
     @FastNative

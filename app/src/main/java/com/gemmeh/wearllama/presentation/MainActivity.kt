@@ -3,6 +3,7 @@ package com.gemmeh.wearllama.presentation
 import android.content.Intent
 import android.os.Bundle
 import android.os.PowerManager
+import android.widget.Toast
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -10,8 +11,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +29,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -61,6 +67,8 @@ class MainActivity : ComponentActivity() {
     private val loadingText = mutableStateOf("")
     private val errorText = mutableStateOf<String?>(null)
     private val inputText = mutableStateOf("")
+    private val perfText = mutableStateOf("")
+    private val maxTurns = mutableStateOf(6)
     private val isGenerating = mutableStateOf(false)
     private val pickerMessage = mutableStateOf<String?>(null)
     private val screen = mutableStateOf<ScreenState>(ScreenState.Picker)
@@ -113,6 +121,8 @@ class MainActivity : ComponentActivity() {
             .getFloat(KEY_PENALTY, 1.0f)
         systemPrompt.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getString(KEY_SYSTEM_PROMPT, "") ?: ""
+        maxTurns.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getInt(KEY_MAX_TURNS, 6)
 
         setContent {
             val modelUi by modelLoadViewModel.uiState.collectAsState()
@@ -158,6 +168,9 @@ class MainActivity : ComponentActivity() {
                         onThinkingTap = { toggleThinking() },
                         predictLength = predictLength.value,
                         onPredictTap = { cyclePredictLength() },
+                        perfText = perfText.value,
+                        maxTurns = maxTurns.value,
+                        onMaxTurnsTap = { cycleMaxTurns() },
                         inputText = inputText.value,
                         onInputChange = { inputText.value = it },
                         onStopTap = { stopGeneration() },
@@ -261,25 +274,34 @@ class MainActivity : ComponentActivity() {
 
     private fun sendUserPrompt(userText: String) {
         generationJob?.cancel()
+        // 先裁剪，再追加，避免 assistantIndex 错位
+        trimHistory(extra = 2)
         messages.add(ChatMessage(userText, isUser = true))
         val assistantIndex = messages.size
         messages.add(ChatMessage("", isUser = false))
         isGenerating.value = true
         errorText.value = null
+        perfText.value = ""
 
         generationJob = lifecycleScope.launch(Dispatchers.IO) {
             try {
                 if (!wakeLock.isHeld) wakeLock.acquire(30 * 60 * 1000L)
                 engine.setThinkingEnabled(thinkingEnabled.value)
                 val sb = StringBuilder()
+                val startNs = System.nanoTime()
+                var tokenCount = 0
                 engine.sendUserPrompt(userText, predictLength = predictLength.value)
                     .onCompletion { withContext(Dispatchers.Main) { isGenerating.value = false } }
                     .collect { token ->
                         sb.append(token)
+                        tokenCount++
+                        val secs = (System.nanoTime() - startNs) / 1_000_000_000.0
+                        val speed = tokenCount / secs.coerceAtLeast(0.001)
                         val (thinking, answer) = splitThinking(sb.toString())
                         withContext(Dispatchers.Main) {
                             messages[assistantIndex] =
                                 ChatMessage(answer, isUser = false, thinking = thinking)
+                            perfText.value = "%.1f tok/s · %d 字".format(speed, tokenCount)
                         }
                     }
             } catch (t: Throwable) {
@@ -292,6 +314,27 @@ class MainActivity : ComponentActivity() {
                 if (wakeLock.isHeld) wakeLock.release()
             }
         }
+    }
+
+    /** 只保留最近 maxTurns 轮，丢弃最早的对话 */
+    private fun trimHistory(extra: Int = 0) {
+        val turns = maxTurns.value
+        if (turns <= 0) return
+        val limit = turns * 2 - extra
+        if (messages.size > limit) {
+            val drop = messages.size - limit
+            repeat(drop) { messages.removeAt(0) }
+        }
+    }
+
+    private fun cycleMaxTurns() {
+        val options = MAX_TURNS_OPTIONS
+        val current = options.indexOf(maxTurns.value).takeIf { it >= 0 } ?: 0
+        val next = options[(current + 1) % options.size]
+        maxTurns.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putInt(KEY_MAX_TURNS, next)
+            .apply()
     }
 
     private fun stopGeneration() {
@@ -466,6 +509,8 @@ class MainActivity : ComponentActivity() {
         private const val KEY_TOP_P = "top_p"
         private const val KEY_PENALTY = "repeat_penalty"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
+        private const val KEY_MAX_TURNS = "max_turns"
+        private val MAX_TURNS_OPTIONS = listOf(2, 4, 6, 8, 12, 0)
         private val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384)
         private val THREAD_OPTIONS = listOf(0, 2, 3, 4, 6, 8)
         private val PREDICT_OPTIONS = listOf(256, 512, 1024, 2048, 4096)
@@ -509,12 +554,17 @@ private fun WearChatScreen(
     onThinkingTap: () -> Unit = {},
     predictLength: Int = 1024,
     onPredictTap: () -> Unit = {},
+    perfText: String = "",
+    maxTurns: Int = 6,
+    onMaxTurnsTap: () -> Unit = {},
     inputText: String = "",
     onInputChange: (String) -> Unit = {},
     onSendTap: () -> Unit = {},
     onStopTap: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val title = remember(loading, isGenerating) {
         when {
             loading -> "WearLlama"
@@ -532,6 +582,16 @@ private fun WearChatScreen(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 item { ListHeader { Text(title) } }
+
+                if (perfText.isNotBlank()) {
+                    item {
+                        Text(
+                            text = perfText,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        )
+                    }
+                }
 
                 if (loading) {
                     item { CircularProgressIndicator(modifier = Modifier.padding(8.dp)) }
@@ -563,11 +623,25 @@ private fun WearChatScreen(
                         )
                     }
                     val prefix = if (msg.isUser) "我：" else "AI："
-                    Text(
-                        text = prefix + msg.text,
-                        textAlign = if (msg.isUser) TextAlign.End else TextAlign.Start,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = prefix + msg.text,
+                            textAlign = if (msg.isUser) TextAlign.End else TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        )
+                        if (msg.text.isNotBlank()) {
+                            Text(
+                                text = "复制",
+                                color = Color(0xFF80CBC4),
+                                modifier = Modifier
+                                    .clickable {
+                                        clipboard.setText(AnnotatedString(msg.text))
+                                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
 
                 item {
@@ -630,6 +704,14 @@ private fun WearChatScreen(
                         enabled = !loading && !isGenerating,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) { Text(if (thinkingEnabled) "深度思考：开" else "深度思考：关") }
+                }
+
+                item {
+                    Button(
+                        onClick = onMaxTurnsTap,
+                        enabled = !loading && !isGenerating,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) { Text(if (maxTurns > 0) "记忆轮数：$maxTurns" else "记忆轮数：不限") }
                 }
 
                 item {

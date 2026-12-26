@@ -65,3 +65,28 @@ The first APK build takes longer because llama.cpp builds from source. Increment
 - Pick a model. If it's not downloaded yet, it downloads from Hugging Face.
 - Once loaded, tap the Speak button. The model streams tokens back into the conversation.
 - "Reset" clears the current conversation. Closing and reopening the app returns you to the picker.
+
+## 本地知识库（RAG）
+
+给 1B 模型外挂一个本地知识库，让它可以回答训练数据里没有的内容（模型本身不用换、不用微调）。
+
+### 怎么用
+1. **放文档**：把 `.txt` / `.md`（UTF-8，单文件 ≤ 1.5MB）放到 `/sdcard/WearLlama/kb/`，例如
+   ```bash
+   adb push 我的笔记.md /sdcard/WearLlama/kb/
+   ```
+   App 启动时会自动创建这个目录；也可以放 `filesDir/kb/`（App 私有目录）。
+2. **建索引**：打开 App → 模型选择页 → 「本地知识库」→ 点 **重建知识库索引**。
+   - 首次会自动下载向量模型 `bge-small-zh-v1.5-q8_0.gguf`（约 25MB，512 维，中文）到 `filesDir/embed/`；
+   - 然后切块（每块 ≤ 240 字，重叠 40 字）并逐块向量化，进度显示为 `索引中 x/y 段`；
+   - 索引保存在 `filesDir/kb/index.bin`，下次启动直接可用，不需要重新计算。
+3. **开启问答**：点 **知识库问答：开**，然后选一个对话模型进入聊天。
+   - 每次提问先做向量余弦检索，取最相似的 top-3 块（相似度 ≥ 0.35）；
+   - 命中后自动把资料拼进本次提问（`【知识库资料】…【回答要求】…问题：…`），聊天区上方会显示 `📚 x 段（来源文件）`；
+   - 没命中就按普通聊天回答（状态会显示 `📚 未命中`）。
+
+### 说明 / 限制
+- 检索是纯本地暴力余弦（块数上限 1500，内存里约几 MB），手表上单次查询几十毫秒量级。
+- 改了文档后需要重新点一次「重建索引」；「刷新知识库状态」只重新统计文件数，不重算向量。
+- 嵌入模型与对话模型同时驻留，额外内存 ≈ 25MB 权重 + 少量上下文；2GB 内存的手表如果吃紧，把对话「上下文」调到 2048/4096 即可。
+- 每次提问把「当前问题 + 检索到的资料」拼成一条消息发给模型；历史多轮对话仍由 llama.cpp 的 chat template 维护（历史里会保留当时注入的资料、占用上下文，聊久了记得 Reset）。

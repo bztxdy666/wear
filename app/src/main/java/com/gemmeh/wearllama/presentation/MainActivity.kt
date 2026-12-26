@@ -81,6 +81,14 @@ class MainActivity : ComponentActivity() {
     private val repeatPenalty = mutableStateOf(1.0f)
     private val systemPrompt = mutableStateOf("")
 
+    // 本地知识库（RAG）
+    private val kb by lazy { KnowledgeBase(applicationContext) }
+    private val kbEnabled = mutableStateOf(false)
+    private val kbBusy = mutableStateOf(false)
+    private val kbStatus = mutableStateOf("")
+    private val kbFiles = mutableStateOf(0)
+    private val kbChunks = mutableStateOf(0)
+
     private lateinit var engine: InferenceEngine
     private var currentModelId: String? = null
     private var currentModelPath: String? = null
@@ -123,6 +131,9 @@ class MainActivity : ComponentActivity() {
             .getString(KEY_SYSTEM_PROMPT, "") ?: ""
         maxTurns.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getInt(KEY_MAX_TURNS, 6)
+        kbEnabled.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(KEY_KB_ENABLED, false)
+        refreshKnowledgeStatus()
 
         setContent {
             val modelUi by modelLoadViewModel.uiState.collectAsState()
@@ -154,6 +165,12 @@ class MainActivity : ComponentActivity() {
                         onRepeatPenaltyTap = { cycleRepeatPenalty() },
                         systemPrompt = systemPrompt.value,
                         onSystemPromptChange = { updateSystemPrompt(it) },
+                        kbEnabled = kbEnabled.value,
+                        onKbToggle = { toggleKnowledgeBase() },
+                        kbBusy = kbBusy.value,
+                        kbStatus = kbStatus.value,
+                        onKbRebuild = { rebuildKnowledgeBase() },
+                        onKbRefresh = { refreshKnowledgeStatus() },
                     )
 
                     ScreenState.Chat -> WearChatScreen(
@@ -287,10 +304,37 @@ class MainActivity : ComponentActivity() {
             try {
                 if (!wakeLock.isHeld) wakeLock.acquire(30 * 60 * 1000L)
                 engine.setThinkingEnabled(thinkingEnabled.value)
+
+                // 知识库检索（RAG）：命中则把资料拼进本次提问里
+                var promptForModel = userText
+                var ragNote = ""
+                if (kbEnabled.value) {
+                    try {
+                        val embedFile = kb.embeddingModelFile()
+                        if (embedFile.exists() && kb.loadIndex()) {
+                            val dim = engine.loadEmbedModel(embedFile.absolutePath)
+                            if (dim > 0) {
+                                val hits = kb.search(userText) { text -> engine.embed(text) }
+                                if (hits.isNotEmpty()) {
+                                    promptForModel = kb.buildPrompt(userText, hits)
+                                    val sources = hits.map { it.chunk.source }.distinct().joinToString("、")
+                                    ragNote = "📚 %d 段（%s）· ".format(hits.size, sources)
+                                } else {
+                                    ragNote = "📚 未命中 · "
+                                }
+                            }
+                        } else {
+                            ragNote = "📚 知识库未索引 · "
+                        }
+                    } catch (t: Throwable) {
+                        ragNote = "📚 检索失败 · "
+                    }
+                }
+
                 val sb = StringBuilder()
                 val startNs = System.nanoTime()
                 var tokenCount = 0
-                engine.sendUserPrompt(userText, predictLength = predictLength.value)
+                engine.sendUserPrompt(promptForModel, predictLength = predictLength.value)
                     .onCompletion { withContext(Dispatchers.Main) { isGenerating.value = false } }
                     .collect { token ->
                         sb.append(token)
@@ -301,7 +345,7 @@ class MainActivity : ComponentActivity() {
                         withContext(Dispatchers.Main) {
                             messages[assistantIndex] =
                                 ChatMessage(answer, isUser = false, thinking = thinking)
-                            perfText.value = "%.1f tok/s · %d 字".format(speed, tokenCount)
+                            perfText.value = ragNote + "%.1f tok/s · %d 字".format(speed, tokenCount)
                         }
                     }
             } catch (t: Throwable) {
@@ -473,6 +517,91 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---------------- 本地知识库（RAG） ----------------
+
+    private fun toggleKnowledgeBase() {
+        if (kbBusy.value) return
+        val next = !kbEnabled.value
+        kbEnabled.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putBoolean(KEY_KB_ENABLED, next)
+            .apply()
+        if (next && kbChunks.value == 0) {
+            kbStatus.value = "知识库为空：先放文档再点“重建索引”"
+        }
+    }
+
+    /** 只刷新文档数 / 索引状态，不重新计算向量 */
+    private fun refreshKnowledgeStatus() {
+        if (kbBusy.value) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val docs = kb.listDocs().size
+            val meta = kb.readMeta()
+            withContext(Dispatchers.Main) {
+                if (kbBusy.value) return@withContext
+                kbFiles.value = meta?.fileCount ?: 0
+                kbChunks.value = meta?.chunkCount ?: 0
+                kbStatus.value = if (meta != null && meta.chunkCount > 0) {
+                    "已索引 ${meta.fileCount} 文件 / ${meta.chunkCount} 段 · 当前 $docs 个文件"
+                } else {
+                    "未索引 · 发现 $docs 个文件（.txt/.md 放 /sdcard/WearLlama/kb）"
+                }
+            }
+        }
+    }
+
+    /** 下载向量模型（首次约 25MB）-> 切块 -> 全部向量化 -> 写 index.bin */
+    private fun rebuildKnowledgeBase() {
+        if (kbBusy.value) return
+        kbBusy.value = true
+        kbStatus.value = "准备中…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val docs = kb.listDocs()
+                if (docs.isEmpty()) {
+                    runOnUiThread {
+                        kbBusy.value = false
+                        kbStatus.value = "没有文档：把 .txt/.md 放进 /sdcard/WearLlama/kb"
+                    }
+                    return@launch
+                }
+                if (!::engine.isInitialized) {
+                    engine = AiChat.getInferenceEngine(applicationContext)
+                    waitUntilInitialized(engine)
+                }
+                val embedFile = kb.ensureEmbeddingModel { pct ->
+                    runOnUiThread { if (kbBusy.value) kbStatus.value = "下载向量模型 $pct%" }
+                }
+                runOnUiThread { if (kbBusy.value) kbStatus.value = "加载向量模型…" }
+                val dim = engine.loadEmbedModel(embedFile.absolutePath)
+                if (dim <= 0) throw IllegalStateException("向量模型加载失败")
+                val meta = kb.rebuild(
+                    embed = { text -> engine.embed(text) },
+                    onProgress = { done, total ->
+                        runOnUiThread {
+                            if (kbBusy.value) kbStatus.value = "索引中 $done/$total 段"
+                        }
+                    },
+                )
+                runOnUiThread {
+                    kbFiles.value = meta.fileCount
+                    kbChunks.value = meta.chunkCount
+                    kbBusy.value = false
+                    kbStatus.value = if (meta.chunkCount > 0) {
+                        "索引完成：${meta.fileCount} 文件 / ${meta.chunkCount} 段"
+                    } else {
+                        "文档内容为空，未生成索引"
+                    }
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    kbBusy.value = false
+                    kbStatus.value = "索引失败：${t.message ?: t::class.java.simpleName}"
+                }
+            }
+        }
+    }
+
     private fun toggleThinking() {
         val next = !thinkingEnabled.value
         thinkingEnabled.value = next
@@ -510,6 +639,7 @@ class MainActivity : ComponentActivity() {
         private const val KEY_PENALTY = "repeat_penalty"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_MAX_TURNS = "max_turns"
+        private const val KEY_KB_ENABLED = "kb_enabled"
         private val MAX_TURNS_OPTIONS = listOf(2, 4, 6, 8, 12, 0)
         private val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384)
         private val THREAD_OPTIONS = listOf(0, 2, 3, 4, 6, 8)

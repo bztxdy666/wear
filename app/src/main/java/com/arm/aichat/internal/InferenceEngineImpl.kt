@@ -144,6 +144,16 @@ internal class InferenceEngineImpl private constructor(
     @FastNative
     private external fun shutdown()
 
+    /** 见 ai_chat.cpp：embedding 相关 JNI（不用 @FastNative，内部有较多 JNIEnv 调用） */
+    private external fun embedLoad(modelPath: String): Int
+    private external fun embedText(text: String): FloatArray?
+    private external fun embedFree()
+
+    @Volatile
+    private var embedLoadedPath: String? = null
+    @Volatile
+    private var embedDim: Int = 0
+
     private val _state =
         MutableStateFlow<InferenceEngine.State>(InferenceEngine.State.Uninitialized)
     override val state: StateFlow<InferenceEngine.State> = _state.asStateFlow()
@@ -163,6 +173,10 @@ internal class InferenceEngineImpl private constructor(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val llamaDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val llamaScope = CoroutineScope(llamaDispatcher + SupervisorJob())
+
+    /** embedding 用独立的单线程调度器，不和对话生成抢同一把串行锁 */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val embedDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     init {
         llamaScope.launch {
@@ -347,6 +361,43 @@ internal class InferenceEngineImpl private constructor(
         }
     }
 
+    override suspend fun loadEmbedModel(pathToModel: String): Int = withContext(embedDispatcher) {
+        File(pathToModel).let {
+            require(it.exists()) { "Embedding model not found" }
+            require(it.isFile) { "Not a valid embedding model file" }
+        }
+        if (embedLoadedPath == pathToModel && embedDim > 0) {
+            // 已经加载过同一个模型，直接返回维度
+            return@withContext embedDim
+        }
+        if (embedLoadedPath != null) {
+            embedFree()
+            embedLoadedPath = null
+            embedDim = 0
+        }
+        Log.i(TAG, "Loading embedding model... \n$pathToModel")
+        val dim = embedLoad(pathToModel)
+        if (dim > 0) {
+            embedLoadedPath = pathToModel
+            embedDim = dim
+        }
+        Log.i(TAG, "Embedding model loaded: dim=$dim")
+        dim
+    }
+
+    override suspend fun embed(text: String): FloatArray? = withContext(embedDispatcher) {
+        if (embedLoadedPath == null) return@withContext null
+        embedText(text)
+    }
+
+    override suspend fun unloadEmbedModel() = withContext(embedDispatcher) {
+        if (embedLoadedPath != null) {
+            embedFree()
+            embedLoadedPath = null
+            embedDim = 0
+        }
+    }
+
     /**
      * Cancel all ongoing coroutines and free GGML backends
      */
@@ -354,6 +405,11 @@ internal class InferenceEngineImpl private constructor(
         _cancelGeneration = true
         runBlocking(llamaDispatcher) {
             _readyForSystemPrompt = false
+            if (embedLoadedPath != null) {
+                embedFree()
+                embedLoadedPath = null
+                embedDim = 0
+            }
             when(_state.value) {
                 is InferenceEngine.State.Uninitialized -> {}
                 is InferenceEngine.State.Initialized -> shutdown()

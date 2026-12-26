@@ -47,6 +47,12 @@ fun ModelPickerScreen(
     onRepeatPenaltyTap: () -> Unit = {},
     systemPrompt: String = "",
     onSystemPromptChange: (String) -> Unit = {},
+    kbEnabled: Boolean = false,
+    onKbToggle: () -> Unit = {},
+    kbBusy: Boolean = false,
+    kbStatus: String = "",
+    onKbRebuild: () -> Unit = {},
+    onKbRefresh: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
     var editingSystemPrompt by remember { mutableStateOf(false) }
@@ -152,6 +158,58 @@ fun ModelPickerScreen(
                             if (systemPrompt.isBlank()) "系统提示词：无（点击编辑）"
                             else "系统提示词：${systemPrompt.take(16)}…"
                         )
+                    }
+                }
+
+                item {
+                    ListHeader {
+                        Text("本地知识库")
+                    }
+                }
+
+                item {
+                    Button(
+                        onClick = onKbToggle,
+                        enabled = !kbBusy && activeDownloadModelId == null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) {
+                        Text(if (kbEnabled) "知识库问答：开" else "知识库问答：关")
+                    }
+                }
+
+                item {
+                    Button(
+                        onClick = onKbRebuild,
+                        enabled = !kbBusy && activeDownloadModelId == null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) {
+                        Text(if (kbBusy) "正在处理…" else "重建知识库索引")
+                    }
+                }
+
+                item {
+                    Button(
+                        onClick = onKbRefresh,
+                        enabled = !kbBusy && activeDownloadModelId == null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) {
+                        Text("刷新知识库状态")
+                    }
+                }
+
+                if (kbStatus.isNotBlank()) {
+                    item {
+                        Text(
+                            text = kbStatus,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        )
+                    }
+                }
+
+                item {
+                    ListHeader {
+                        Text("模型")
                     }
                 }
 

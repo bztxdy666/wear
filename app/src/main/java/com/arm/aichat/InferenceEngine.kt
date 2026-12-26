@@ -62,6 +62,22 @@ interface InferenceEngine {
     suspend fun bench(pp: Int, tg: Int, pl: Int, nr: Int = 1): String
 
     /**
+     * 加载向量（embedding）模型（例如 bge-small-zh-v1.5-q8_0.gguf），返回向量维度；<= 0 表示失败。
+     * 与对话模型相互独立，可以同时驻留。
+     */
+    suspend fun loadEmbedModel(pathToModel: String): Int
+
+    /**
+     * 把一段文本转成 L2 归一化后的向量；向量模型未加载或失败时返回 null。
+     */
+    suspend fun embed(text: String): FloatArray?
+
+    /**
+     * 释放向量模型占用的内存。
+     */
+    suspend fun unloadEmbedModel()
+
+    /**
      * Unloads the currently loaded model.
      */
     fun cleanUp()

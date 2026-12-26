@@ -630,3 +630,130 @@ JNIEXPORT void JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_shutdown(JNIEnv *, jobject /*unused*/) {
     llama_backend_free();
 }
+
+/**
+ * ---------------------------------------------------------------------------
+ * Embedding（本地知识库 RAG 用）
+ *
+ * 与会话模型完全独立的一套 llama_model / llama_context，默认配套
+ * bge-small-zh-v1.5-q8_0.gguf（约 25MB，512 维，CLS pooling）。
+ * 调用顺序：embedLoad(path) -> embedText(text) -> ... -> embedFree()
+ * ---------------------------------------------------------------------------
+ */
+static llama_model   * g_embed_model = nullptr;
+static llama_context * g_embed_ctx   = nullptr;
+
+static int embed_threads() {
+    const int auto_threads = std::max(N_THREADS_MIN, std::min(N_THREADS_MAX,
+                                                              (int) sysconf(_SC_NPROCESSORS_ONLN) - N_THREADS_HEADROOM));
+    return g_n_threads_override > 0 ? g_n_threads_override : auto_threads;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_embedLoad(JNIEnv *env, jobject /*unused*/, jstring jmodel_path) {
+    if (g_embed_ctx != nullptr) { llama_free(g_embed_ctx); g_embed_ctx = nullptr; }
+    if (g_embed_model != nullptr) { llama_model_free(g_embed_model); g_embed_model = nullptr; }
+
+    const auto *model_path = env->GetStringUTFChars(jmodel_path, nullptr);
+    llama_model_params model_params = llama_model_default_params();
+    auto *model = llama_model_load_from_file(model_path, model_params);
+    env->ReleaseStringUTFChars(jmodel_path, model_path);
+    if (model == nullptr) {
+        LOGe("%s: failed to load embedding model", __func__);
+        return -1;
+    }
+
+    llama_context_params ctx_params = llama_context_default_params();
+    ctx_params.n_ctx           = 512;   // bge-small-zh 训练长度 512 token
+    ctx_params.n_batch         = 512;
+    ctx_params.n_ubatch        = 512;
+    ctx_params.n_threads       = embed_threads();
+    ctx_params.n_threads_batch = embed_threads();
+    ctx_params.embeddings      = true;
+    // pooling_type 保持 UNSPECIFIED，由 GGUF 元数据决定（bge = CLS）
+
+    auto *ctx = llama_init_from_model(model, ctx_params);
+    if (ctx == nullptr) {
+        LOGe("%s: failed to create embedding context", __func__);
+        llama_model_free(model);
+        return -1;
+    }
+
+    g_embed_model = model;
+    g_embed_ctx   = ctx;
+    const int dim = llama_model_n_embd_out(model);
+    LOGi("%s: embedding model loaded, dim=%d, pooling=%d", __func__, dim, (int) llama_pooling_type(ctx));
+    return dim;
+}
+
+extern "C"
+JNIEXPORT jfloatArray JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_embedText(JNIEnv *env, jobject /*unused*/, jstring jtext) {
+    if (g_embed_ctx == nullptr) { return nullptr; }
+
+    const auto *text = env->GetStringUTFChars(jtext, nullptr);
+    std::string input(text != nullptr ? text : "");
+    if (text != nullptr) { env->ReleaseStringUTFChars(jtext, text); }
+    if (input.empty()) { return nullptr; }
+
+    // add_special=true：bge 会自动补 [CLS] / [SEP]
+    auto tokens = common_tokenize(g_embed_ctx, input, true, false);
+    if (tokens.empty()) { return nullptr; }
+
+    // 截断超长输入并补回 [SEP]
+    const int max_tokens = (int) llama_n_ctx(g_embed_ctx) - 2;
+    if ((int) tokens.size() > max_tokens) {
+        tokens.resize(max_tokens);
+        tokens.push_back(llama_vocab_sep(llama_model_get_vocab(g_embed_model)));
+    }
+
+    llama_memory_clear(llama_get_memory(g_embed_ctx), true);
+    common_batch batch(g_embed_ctx);
+    for (int i = 0; i < (int) tokens.size(); i++) {
+        batch.add(tokens[i], i, 0, true);
+    }
+    if (llama_process(g_embed_ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) < 0) {
+        LOGe("%s: llama_process failed", __func__);
+        return nullptr;
+    }
+
+    const float *embd = nullptr;
+    if (llama_pooling_type(g_embed_ctx) == LLAMA_POOLING_TYPE_NONE) {
+        embd = llama_get_embeddings_ith(g_embed_ctx, -1);
+    } else {
+        embd = llama_get_embeddings_seq(g_embed_ctx, 0);
+    }
+    if (embd == nullptr) {
+        LOGe("%s: null embedding", __func__);
+        return nullptr;
+    }
+
+    // L2 归一化，之后余弦相似度 = 点积
+    const int dim = llama_model_n_embd_out(g_embed_model);
+    std::vector<float> out(dim);
+    double norm = 0.0;
+    for (int i = 0; i < dim; i++) {
+        out[i] = embd[i];
+        norm += (double) embd[i] * (double) embd[i];
+    }
+    norm = std::sqrt(norm);
+    if (norm > 1e-8) {
+        const float inv = (float) (1.0 / norm);
+        for (int i = 0; i < dim; i++) { out[i] *= inv; }
+    }
+
+    jfloatArray result = env->NewFloatArray(dim);
+    if (result != nullptr) {
+        env->SetFloatArrayRegion(result, 0, dim, out.data());
+    }
+    return result;
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_embedFree(JNIEnv * /*unused*/, jobject /*unused*/) {
+    if (g_embed_ctx != nullptr) { llama_free(g_embed_ctx); g_embed_ctx = nullptr; }
+    if (g_embed_model != nullptr) { llama_model_free(g_embed_model); g_embed_model = nullptr; }
+    LOGi("%s: embedding model freed", __func__);
+}

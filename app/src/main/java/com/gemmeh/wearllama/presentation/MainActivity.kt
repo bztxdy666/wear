@@ -48,7 +48,9 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
+import com.arm.aichat.UnsupportedArchitectureException
 import com.gemmeh.wearllama.presentation.theme.WearLlamaTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,6 +59,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -139,8 +142,15 @@ class MainActivity : ComponentActivity() {
             val modelUi by modelLoadViewModel.uiState.collectAsState()
             BackHandler(enabled = screen.value != ScreenState.Picker) {
                 if (screen.value == ScreenState.Chat) {
-                    generationJob?.cancel()
-                    isGenerating.value = false
+                    stopGeneration()
+                    // 离开聊天页顺手把模型卸载掉：释放 2GB 手表的内存，
+                    // 同时避免引擎停在 ModelReady 导致下次点任何模型都 loadModel 失败
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        try {
+                            prepareEngineForReload()
+                        } catch (_: Throwable) {
+                        }
+                    }
                 }
                 screen.value = ScreenState.Picker
             }
@@ -217,6 +227,9 @@ class MainActivity : ComponentActivity() {
                     waitUntilInitialized(engine)
                 }
 
+                // 上一次的模型可能还停在 ModelReady / Generating：先收尾卸载回 Initialized，再加载新模型
+                prepareEngineForReload()
+
                 val modelPath = modelLoadViewModel.prepareModel(modelId)
 
                 withContext(Dispatchers.Main) {
@@ -250,11 +263,20 @@ class MainActivity : ComponentActivity() {
                     pickerMessage.value = null
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 withContext(Dispatchers.Main) {
+                    val unsupported = t is UnsupportedArchitectureException
                     val currentState = modelLoadViewModel.uiState.value.modelStates[modelId]
                     if (currentState !is ModelUiState.Error) {
-                        modelLoadViewModel.markLoadError(modelId, "Model not supported")
-                        pickerMessage.value = "该模型不支持"
+                        modelLoadViewModel.markLoadError(
+                            modelId,
+                            if (unsupported) "Model not supported" else (t.message ?: "Load failed"),
+                        )
+                        pickerMessage.value = if (unsupported) {
+                            "该模型不支持（架构不支持）"
+                        } else {
+                            "加载失败：${t.message ?: t::class.java.simpleName}"
+                        }
                     }
                     loading.value = false
                     loadingText.value = ""
@@ -271,6 +293,36 @@ class MainActivity : ComponentActivity() {
         }
         if (state is InferenceEngine.State.Error) throw state.exception
         while (engine.state.value !is InferenceEngine.State.Initialized) delay(20)
+    }
+
+    /** 等引擎落到可清理 / 可重新加载的稳定状态（ModelReady / Error / Initialized） */
+    private suspend fun awaitEngineSettled(): InferenceEngine.State =
+        engine.state.first {
+            it is InferenceEngine.State.ModelReady ||
+                it is InferenceEngine.State.Error ||
+                it is InferenceEngine.State.Initialized
+        }
+
+    /**
+     * 在 loadModel 之前把引擎收尾到 Initialized：
+     *  - 若还有生成在跑：cancelGeneration() 后等它停下（最多 10 秒）
+     *  - 若旧模型还加载着（ModelReady）或处于 Error：cleanUp() 卸载 / 复位
+     * 修复：聊天页返回后引擎停在 ModelReady，loadModel 的 check 抛异常，
+     * 被 catch 成“该模型不支持”，导致点任何模型都失败。
+     */
+    private suspend fun prepareEngineForReload() {
+        if (!::engine.isInitialized) return
+        try {
+            engine.cancelGeneration()
+        } catch (_: Throwable) {
+        }
+        val settled = withTimeoutOrNull(10_000L) { awaitEngineSettled() } ?: return
+        if (settled is InferenceEngine.State.ModelReady || settled is InferenceEngine.State.Error) {
+            try {
+                engine.cleanUp()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun launchSpeechRecognizer() {
@@ -404,7 +456,8 @@ class MainActivity : ComponentActivity() {
                     errorText.value = null
                 }
 
-                engine.cleanUp()
+                // 生成可能还没完全停下，先等它收尾并卸载旧模型，再重新加载
+                prepareEngineForReload()
                 engine.loadModel(requireNotNull(currentModelPath), contextSize.value)
 
                 withContext(Dispatchers.Main) {

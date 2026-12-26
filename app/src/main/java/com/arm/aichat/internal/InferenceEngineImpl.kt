@@ -152,6 +152,11 @@ internal class InferenceEngineImpl private constructor(
     @Volatile
     private var _cancelGeneration = false
 
+    override fun cancelGeneration() {
+        Log.i(TAG, "cancelGeneration()")
+        _cancelGeneration = true
+    }
+
     /**
      * Single-threaded coroutine dispatcher & scope for LLama asynchronous operations
      */

@@ -44,6 +44,11 @@ interface InferenceEngine {
     suspend fun setThreads(threads: Int)
 
     /**
+     * 采样参数：温度 / top_p / top_k / 重复惩罚。立即生效。
+     */
+    suspend fun setSamplerParams(temp: Float, topP: Float, topK: Int, penalty: Float)
+
+    /**
      * Sends a user prompt to the loaded model and returns a Flow of generated tokens.
      */
     fun sendUserPrompt(message: String, predictLength: Int = DEFAULT_PREDICT_LENGTH): Flow<String>

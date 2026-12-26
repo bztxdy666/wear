@@ -62,7 +62,7 @@ fun ModelPickerScreen(
             ) {
                 item {
                     ListHeader {
-                        Text("Pick a model")
+                        Text("选择模型")
                     }
                 }
 
@@ -82,7 +82,7 @@ fun ModelPickerScreen(
                         enabled = activeDownloadModelId == null,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
-                        Text("Scan /sdcard/WearLlama")
+                        Text("扫描 /sdcard/WearLlama")
                     }
                 }
 
@@ -92,7 +92,7 @@ fun ModelPickerScreen(
                         enabled = activeDownloadModelId == null,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
-                        Text("Context: $contextSize tokens (tap to change)")
+                        Text("上下文：$contextSize tokens（点击切换）")
                     }
                 }
 
@@ -103,8 +103,8 @@ fun ModelPickerScreen(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
                         Text(
-                            if (threads > 0) "CPU threads: $threads (tap to change)"
-                            else "CPU threads: auto (tap to change)"
+                            if (threads > 0) "CPU 线程：$threads（点击切换）"
+                            else "CPU 线程：自动（点击切换）"
                         )
                     }
                 }
@@ -115,7 +115,7 @@ fun ModelPickerScreen(
                         enabled = activeDownloadModelId == null,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
-                        Text("Temperature: %.2f".format(temperature))
+                        Text("温度：%.2f".format(temperature))
                     }
                 }
 
@@ -125,7 +125,7 @@ fun ModelPickerScreen(
                         enabled = activeDownloadModelId == null,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
-                        Text("Top-P: %.2f".format(topP))
+                        Text("Top-P：%.2f".format(topP))
                     }
                 }
 
@@ -135,7 +135,7 @@ fun ModelPickerScreen(
                         enabled = activeDownloadModelId == null,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
-                        Text("Repeat penalty: %.2f".format(repeatPenalty))
+                        Text("重复惩罚：%.2f".format(repeatPenalty))
                     }
                 }
 
@@ -149,8 +149,8 @@ fun ModelPickerScreen(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
                         Text(
-                            if (systemPrompt.isBlank()) "System prompt: none (tap to edit)"
-                            else "System prompt: ${systemPrompt.take(16)}…"
+                            if (systemPrompt.isBlank()) "系统提示词：无（点击编辑）"
+                            else "系统提示词：${systemPrompt.take(16)}…"
                         )
                     }
                 }
@@ -194,10 +194,10 @@ fun ModelPickerScreen(
                         onSystemPromptChange(systemPromptDraft)
                         editingSystemPrompt = false
                     }) {
-                        Text("Save")
+                        Text("保存")
                     }
                     Button(onClick = { editingSystemPrompt = false }) {
-                        Text("Cancel")
+                        Text("取消")
                     }
                 }
             }

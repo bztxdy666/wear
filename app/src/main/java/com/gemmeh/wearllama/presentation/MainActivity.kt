@@ -8,10 +8,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,6 +24,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -52,6 +59,7 @@ class MainActivity : ComponentActivity() {
     private val loading = mutableStateOf(false)
     private val loadingText = mutableStateOf("")
     private val errorText = mutableStateOf<String?>(null)
+    private val inputText = mutableStateOf("")
     private val isGenerating = mutableStateOf(false)
     private val pickerMessage = mutableStateOf<String?>(null)
     private val screen = mutableStateOf<ScreenState>(ScreenState.Picker)
@@ -79,7 +87,7 @@ class MainActivity : ComponentActivity() {
                 ?.firstOrNull()
                 ?.trim()
                 .orEmpty()
-            if (spoken.isNotEmpty()) sendUserPrompt(spoken)
+            if (spoken.isNotEmpty()) inputText.value = spoken
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -142,6 +150,15 @@ class MainActivity : ComponentActivity() {
                         onThinkingTap = { toggleThinking() },
                         predictLength = predictLength.value,
                         onPredictTap = { cyclePredictLength() },
+                        inputText = inputText.value,
+                        onInputChange = { inputText.value = it },
+                        onSendTap = {
+                            val text = inputText.value.trim()
+                            if (text.isNotEmpty()) {
+                                inputText.value = ""
+                                sendUserPrompt(text)
+                            }
+                        },
                     )
                 }
             }
@@ -165,7 +182,7 @@ class MainActivity : ComponentActivity() {
 
                 withContext(Dispatchers.Main) {
                     loading.value = true
-                    loadingText.value = "Loading model..."
+                    loadingText.value = "正在加载模型…"
                     errorText.value = null
                     screen.value = ScreenState.Chat
                 }
@@ -198,7 +215,7 @@ class MainActivity : ComponentActivity() {
                     val currentState = modelLoadViewModel.uiState.value.modelStates[modelId]
                     if (currentState !is ModelUiState.Error) {
                         modelLoadViewModel.markLoadError(modelId, "Model not supported")
-                        pickerMessage.value = "Model not supported"
+                        pickerMessage.value = "该模型不支持"
                     }
                     loading.value = false
                     loadingText.value = ""
@@ -230,7 +247,7 @@ class MainActivity : ComponentActivity() {
     private fun requestStorageAndScan() {
         if (modelLoadViewModel.isDownloadInProgress()) return
         modelLoadViewModel.refreshAllStates()
-        pickerMessage.value = "Scanning /sdcard/WearLlama ..."
+        pickerMessage.value = "正在扫描 /sdcard/WearLlama …"
     }
 
     private fun sendUserPrompt(userText: String) {
@@ -258,7 +275,7 @@ class MainActivity : ComponentActivity() {
                     }
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
-                    errorText.value = "Generation failed: ${t.message ?: t::class.java.simpleName}"
+                    errorText.value = "生成失败：${t.message ?: t::class.java.simpleName}"
                     isGenerating.value = false
                 }
             } finally {
@@ -273,7 +290,7 @@ class MainActivity : ComponentActivity() {
             try {
                 withContext(Dispatchers.Main) {
                     loading.value = true
-                    loadingText.value = "Resetting..."
+                    loadingText.value = "正在重置…"
                     errorText.value = null
                 }
 
@@ -289,7 +306,7 @@ class MainActivity : ComponentActivity() {
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
                     loading.value = false
-                    errorText.value = "Reset failed: ${t.message ?: t::class.java.simpleName}"
+                    errorText.value = "重置失败：${t.message ?: t::class.java.simpleName}"
                 }
             }
         }
@@ -469,13 +486,16 @@ private fun WearChatScreen(
     onThinkingTap: () -> Unit = {},
     predictLength: Int = 1024,
     onPredictTap: () -> Unit = {},
+    inputText: String = "",
+    onInputChange: (String) -> Unit = {},
+    onSendTap: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
     val title = remember(loading, isGenerating) {
         when {
             loading -> "WearLlama"
-            isGenerating -> "Generating..."
-            else -> "Ready"
+            isGenerating -> "生成中…"
+            else -> "就绪"
         }
     }
 
@@ -518,7 +538,7 @@ private fun WearChatScreen(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                         )
                     }
-                    val prefix = if (msg.isUser) "You: " else "AI: "
+                    val prefix = if (msg.isUser) "我：" else "AI："
                     Text(
                         text = prefix + msg.text,
                         textAlign = if (msg.isUser) TextAlign.End else TextAlign.Start,
@@ -527,11 +547,48 @@ private fun WearChatScreen(
                 }
 
                 item {
-                    Button(
-                        onClick = onMicTap,
-                        enabled = !loading && !isGenerating,
+                    BasicTextField(
+                        value = inputText,
+                        onValueChange = onInputChange,
+                        textStyle = TextStyle(color = Color.White),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
+                        decorationBox = { inner ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF2A2A2A), RoundedCornerShape(8.dp))
+                                    .padding(8.dp),
+                            ) {
+                                if (inputText.isBlank()) {
+                                    Text(
+                                        "说点什么…",
+                                        color = Color(0xFF888888),
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                }
+
+                item {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    ) { Text("Speak") }
+                    ) {
+                        Button(
+                            onClick = onMicTap,
+                            enabled = !loading && !isGenerating,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("语音") }
+                        Button(
+                            onClick = onSendTap,
+                            enabled = !loading && !isGenerating && inputText.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("发送") }
+                    }
                 }
 
                 item {
@@ -539,7 +596,7 @@ private fun WearChatScreen(
                         onClick = onThinkingTap,
                         enabled = !loading && !isGenerating,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    ) { Text(if (thinkingEnabled) "思考: 开" else "思考: 关") }
+                    ) { Text(if (thinkingEnabled) "深度思考：开" else "深度思考：关") }
                 }
 
                 item {
@@ -547,7 +604,7 @@ private fun WearChatScreen(
                         onClick = onPredictTap,
                         enabled = !loading && !isGenerating,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    ) { Text("长度: $predictLength") }
+                    ) { Text("回复长度：$predictLength") }
                 }
 
                 item {
@@ -555,7 +612,7 @@ private fun WearChatScreen(
                         onClick = onResetTap,
                         enabled = !loading,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    ) { Text("Reset") }
+                    ) { Text("清空") }
                 }
             }
         }

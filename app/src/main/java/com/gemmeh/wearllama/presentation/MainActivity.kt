@@ -59,6 +59,10 @@ class MainActivity : ComponentActivity() {
     private val thinkingEnabled = mutableStateOf(true)
     private val threads = mutableStateOf(0)
     private val predictLength = mutableStateOf(1024)
+    private val temperature = mutableStateOf(0.7f)
+    private val topP = mutableStateOf(0.95f)
+    private val repeatPenalty = mutableStateOf(1.0f)
+    private val systemPrompt = mutableStateOf("")
 
     private lateinit var engine: InferenceEngine
     private var currentModelId: String? = null
@@ -92,6 +96,14 @@ class MainActivity : ComponentActivity() {
             .getInt(KEY_THREADS, 0)
         predictLength.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getInt(KEY_PREDICT, 1024)
+        temperature.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getFloat(KEY_TEMP, 0.7f)
+        topP.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getFloat(KEY_TOP_P, 0.95f)
+        repeatPenalty.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getFloat(KEY_PENALTY, 1.0f)
+        systemPrompt.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_SYSTEM_PROMPT, "") ?: ""
 
         setContent {
             val modelUi by modelLoadViewModel.uiState.collectAsState()
@@ -108,6 +120,14 @@ class MainActivity : ComponentActivity() {
                         onContextSizeTap = { cycleContextSize() },
                         threads = threads.value,
                         onThreadsTap = { cycleThreads() },
+                        temperature = temperature.value,
+                        onTemperatureTap = { cycleTemperature() },
+                        topP = topP.value,
+                        onTopPTap = { cycleTopP() },
+                        repeatPenalty = repeatPenalty.value,
+                        onRepeatPenaltyTap = { cycleRepeatPenalty() },
+                        systemPrompt = systemPrompt.value,
+                        onSystemPromptChange = { updateSystemPrompt(it) },
                     )
 
                     ScreenState.Chat -> WearChatScreen(
@@ -152,6 +172,16 @@ class MainActivity : ComponentActivity() {
 
                 engine.setThreads(threads.value)
                 engine.loadModel(modelPath, contextSize.value)
+                engine.setSamplerParams(
+                    temperature.value,
+                    topP.value,
+                    40,
+                    repeatPenalty.value,
+                )
+                engine.setThinkingEnabled(thinkingEnabled.value)
+                systemPrompt.value.takeIf { it.isNotBlank() }?.let {
+                    engine.setSystemPrompt(it)
+                }
                 currentModelId = modelId
                 currentModelPath = modelPath
 
@@ -295,6 +325,71 @@ class MainActivity : ComponentActivity() {
             .apply()
     }
 
+    private fun applySampler() {
+        if (!::engine.isInitialized) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                engine.setSamplerParams(
+                    temperature.value,
+                    topP.value,
+                    40,
+                    repeatPenalty.value,
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun cycleTemperature() {
+        val options = TEMP_OPTIONS
+        val current = options.indexOfFirst { kotlin.math.abs(it - temperature.value) < 0.001f }
+            .takeIf { it >= 0 } ?: 0
+        val next = options[(current + 1) % options.size]
+        temperature.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putFloat(KEY_TEMP, next)
+            .apply()
+        applySampler()
+    }
+
+    private fun cycleTopP() {
+        val options = TOP_P_OPTIONS
+        val current = options.indexOfFirst { kotlin.math.abs(it - topP.value) < 0.001f }
+            .takeIf { it >= 0 } ?: 0
+        val next = options[(current + 1) % options.size]
+        topP.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putFloat(KEY_TOP_P, next)
+            .apply()
+        applySampler()
+    }
+
+    private fun cycleRepeatPenalty() {
+        val options = PENALTY_OPTIONS
+        val current = options.indexOfFirst { kotlin.math.abs(it - repeatPenalty.value) < 0.001f }
+            .takeIf { it >= 0 } ?: 0
+        val next = options[(current + 1) % options.size]
+        repeatPenalty.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putFloat(KEY_PENALTY, next)
+            .apply()
+        applySampler()
+    }
+
+    private fun updateSystemPrompt(value: String) {
+        systemPrompt.value = value
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_SYSTEM_PROMPT, value)
+            .apply()
+        if (!::engine.isInitialized) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                engine.setSystemPrompt(value.ifBlank { "You are a helpful assistant." })
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun toggleThinking() {
         val next = !thinkingEnabled.value
         thinkingEnabled.value = next
@@ -327,9 +422,16 @@ class MainActivity : ComponentActivity() {
         private const val KEY_THINKING = "thinking"
         private const val KEY_THREADS = "threads"
         private const val KEY_PREDICT = "predict_length"
+        private const val KEY_TEMP = "temperature"
+        private const val KEY_TOP_P = "top_p"
+        private const val KEY_PENALTY = "repeat_penalty"
+        private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384)
         private val THREAD_OPTIONS = listOf(0, 2, 3, 4, 6, 8)
         private val PREDICT_OPTIONS = listOf(256, 512, 1024, 2048, 4096)
+        private val TEMP_OPTIONS = listOf(0.1f, 0.3f, 0.5f, 0.7f, 0.9f, 1.2f)
+        private val TOP_P_OPTIONS = listOf(0.5f, 0.7f, 0.85f, 0.95f, 1.0f)
+        private val PENALTY_OPTIONS = listOf(1.0f, 1.05f, 1.1f, 1.15f, 1.2f)
     }
 }
 

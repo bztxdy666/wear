@@ -30,7 +30,7 @@
 
 ### 3. 本地知识库（RAG）
 让 1B 小模型能回答训练数据里没有的内容，不用换模型、不用微调，离线可用。
-- **放文档**：把 `.txt` / `.md`（UTF-8，单文件 ≤ 1.5MB）丢进 `/sdcard/WearLlama/知识库/` —— App 启动时会**自动新建**这个文件夹；也可以直接丢在 `/sdcard/WearLlama/`（和 `.gguf` 模型同一个文件夹，只按扩展名挑 txt/md，不会碰模型）；同时兼容旧目录 `/sdcard/WearLlama/kb/` 和内部 `filesDir/kb/`
+- **放文档**：把 `.txt` / `.md`（UTF-8，单文件 ≤ 1.5MB）丢进 `/sdcard/WearLlama/知识库/` —— App 启动时会**自动新建**这个文件夹；同时兼容旧目录 `/sdcard/WearLlama/kb/` 和内部 `filesDir/kb/`
 - **建索引**：模型选择页「本地知识库」→ 点「**重建知识库索引**」
   - 首次自动下载中文向量模型 `bge-small-zh-v1.5-q8_0.gguf`（约 25MB，512 维，CLS pooling）到 `filesDir/embed/`
   - 按中文标点 / 换行分句切块：每块 ≤ 240 字、相邻块重叠 40 字、最多 1500 段
@@ -68,7 +68,6 @@
 2. **（可选）建知识库**：
    ```bash
    adb push 我的笔记.md /sdcard/WearLlama/知识库/
-   # 或者直接放模型文件夹：adb push 我的笔记.md /sdcard/WearLlama/
    ```
    然后在模型选择页点「重建知识库索引」→ 完成后点「知识库问答：开」
 3. **开始聊天**：选一个模型进聊天页，点「语音」说话或直接在输入框打字，点「发送」

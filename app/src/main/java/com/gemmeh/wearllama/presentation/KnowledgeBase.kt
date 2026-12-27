@@ -18,8 +18,8 @@ import java.io.File
  *  提问时：问题向量化 -> 余弦 top-k -> 拼成 prompt
  *
  * 文档来源（用户自己填）：
- *  1. getExternalFilesDir(null)/WearLlama/知识库/ （应用专属外部目录，App 启动时自动新建，adb push 直接丢，无需存储权限）
- *  2. filesDir/kb/                              （App 内部目录，兼容旧内部路径）
+ *  1. /sdcard/WearLlama/知识库/ （App 启动时自动新建，adb push / 文件管理器直接丢）
+ *  2. filesDir/kb/             （App 内部目录，兼容旧路径 /sdcard/WearLlama/kb/）
  *  支持的扩展名：txt / md / markdown / text，UTF-8 编码，单个文件 <= 1.5MB。
  */
 data class KbChunk(
@@ -64,13 +64,17 @@ class KnowledgeBase(private val context: Context) {
         const val MAX_CHUNKS = 1500
         const val MAX_DOC_BYTES = 1_500_000L
 
+        /** 外部知识库目录：App 启动时自动新建，用户把 .txt/.md 丢进去即可 */
+        const val EXTERNAL_KB_DIR = "/sdcard/WearLlama/知识库"
+
+        /** 旧路径，保留兼容：存在的话也一起扫 */
+        private const val LEGACY_KB_DIR = "/sdcard/WearLlama/kb"
+
         private val DOC_EXTENSIONS = KbCore.DOC_EXTENSIONS
     }
 
-    /** 应用专属外部目录下的知识库：/sdcard/Android/data/<包名>/files/WearLlama/知识库（无需任何存储权限） */
-    fun externalKbDir(): File =
-        File(File(context.getExternalFilesDir(null) ?: context.filesDir, "WearLlama"), "知识库")
-            .also { if (!it.exists()) it.mkdirs() }
+    /** 外部知识库目录：/sdcard/WearLlama/知识库（App 启动时自动新建） */
+    fun externalKbDir(): File = File(EXTERNAL_KB_DIR).also { if (!it.exists()) it.mkdirs() }
 
     private fun internalKbDir(): File = File(context.filesDir, "kb").also { if (!it.exists()) it.mkdirs() }
 
@@ -79,9 +83,10 @@ class KnowledgeBase(private val context: Context) {
     fun embeddingModelFile(): File =
         File(File(context.filesDir, "embed").also { it.mkdirs() }, EMBED_MODEL_FILE)
 
-    /** 待索引的文档列表（应用专属外部「知识库」目录 + 内部目录） */
+    /** 待索引的文档列表（外部「知识库」目录 + 内部目录 + 旧 kb 目录） */
     fun listDocs(): List<File> {
-        val dirs = listOf(externalKbDir(), internalKbDir())
+        val legacy = File(LEGACY_KB_DIR).takeIf { it.isDirectory }
+        val dirs = listOfNotNull(externalKbDir(), internalKbDir(), legacy)
         return dirs
             .flatMap { dir -> dir.listFiles().orEmpty().asList() }
             .filter { it.isFile && it.extension.lowercase() in DOC_EXTENSIONS && it.length() > 0L }
@@ -227,7 +232,7 @@ class KnowledgeBase(private val context: Context) {
     /**
      * 准备 embedding 模型（约 25MB，bge-small-zh-v1.5-q8_0.gguf）到 filesDir/embed/：
      *  1. 已存在 → 直接用
-     *  2. 用户手动推到应用专属外部目录 WearLlama/ 或 WearLlama/知识库/ 的 → 直接拷进来
+     *  2. 用户手动推到 /sdcard/WearLlama/ 或 /sdcard/WearLlama/知识库/ 的 → 直接拷进来
      *  3. 都没有 → 联网下载：先 hf-mirror.com（国内可访问），失败再回退 huggingface.co
      */
     suspend fun ensureEmbeddingModel(onProgress: (Int) -> Unit = {}): File = withContext(Dispatchers.IO) {
@@ -279,14 +284,11 @@ class KnowledgeBase(private val context: Context) {
         }
     }
 
-    /** 用户手动推到外部的向量模型候选位置：WearLlama/ 或 WearLlama/知识库/ */
-    private fun externalEmbeddingCandidates(): List<File> {
-        val kbDir = externalKbDir()
-        return listOfNotNull(
-            kbDir.parentFile?.let { File(it, EMBED_MODEL_FILE) },
-            File(kbDir, EMBED_MODEL_FILE),
-        )
-    }
+    /** 用户手动推到外部的向量模型候选位置：/sdcard/WearLlama/ 或 /sdcard/WearLlama/知识库/ */
+    private fun externalEmbeddingCandidates(): List<File> = listOfNotNull(
+        File(EXTERNAL_KB_DIR).parentFile?.let { File(it, EMBED_MODEL_FILE) },
+        File(EXTERNAL_KB_DIR, EMBED_MODEL_FILE),
+    )
 
     private fun downloadEmbeddingModel(url: String, part: File, onProgress: (Int) -> Unit) {
         val request = Request.Builder().url(url).build()

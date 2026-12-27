@@ -9,8 +9,8 @@
 - **纯本地推理**：基于 llama.cpp，支持 Qwen3 等新架构 GGUF；断网可用，数据不出手表
 - **流式对话**：逐 token 显示 + tok/s、字数统计；支持停止生成、复制回复、系统语音输入
 - **深度思考开关**：适配 Qwen3 等模型的 `enable_thinking`，思维链单独显示
-- **模型管理**：内置模型按需下载 + 本地任意 `.gguf` 模型（放 `/sdcard/Android/data/com.gemmeh.wearllama/files/WearLlama/` 后点「扫描」）
-- **本地知识库（RAG）**：把 `.txt` / `.md` 丢进 `/sdcard/Android/data/com.gemmeh.wearllama/files/WearLlama/知识库/`，建好索引后提问会自动检索资料并作答
+- **模型管理**：内置模型按需下载 + 本地任意 `.gguf` 模型（放 `/sdcard/WearLlama/` 后点「扫描」）
+- **本地知识库（RAG）**：把 `.txt` / `.md` 丢进 `/sdcard/WearLlama/知识库/`，建好索引后提问会自动检索资料并作答
 - **可调参数**：上下文长度、线程数、回复长度、温度、Top-p、重复惩罚、记忆轮数、系统提示词，全部持久化保存
 
 ## 内置模型
@@ -21,15 +21,15 @@
 | SmolLM2 360M Instruct Q8 | [lmstudio-community](https://huggingface.co/lmstudio-community/SmolLM2-360M-Instruct-GGUF) | ~386 MB |
 | Gemma 3 1B Instruct Q2_K_L | [unsloth](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF) | ~690 MB |
 
-也可以自己找 `.gguf`：`adb push xxx.gguf /sdcard/Android/data/com.gemmeh.wearllama/files/WearLlama/`，在模型选择页点「扫描本地模型目录」即可。
+也可以自己找 `.gguf`：`adb push xxx.gguf /sdcard/WearLlama/`，在模型选择页点「扫描 /sdcard/WearLlama」即可。
 
 ## 本地知识库（RAG）
 
 让 1B 小模型回答训练数据里没有的内容，不换模型、不微调、离线可用。
 
-- **放文档**：UTF-8 的 `.txt` / `.md`（直接放在应用专属外部目录 `/sdcard/Android/data/com.gemmeh.wearllama/files/WearLlama/知识库/` 这一层，App 启动自动新建该目录，不需要存储权限）
+- **放文档**：UTF-8 的 `.txt` / `.md`（直接放在 `/sdcard/WearLlama/知识库/` 这一层，App 启动自动新建该目录）
 - **建索引**：模型选择页「本地知识库」→「重建知识库索引」
-  - 向量模型 `bge-small-zh-v1.5-q8_0.gguf`（约 25MB，512 维，中文）首次自动下载：优先国内镜像 `hf-mirror.com`，失败回退 `huggingface.co`；也可手动推到 `/sdcard/Android/data/com.gemmeh.wearllama/files/WearLlama/` 自动识别
+  - 向量模型 `bge-small-zh-v1.5-q8_0.gguf`（约 25MB，512 维，中文）首次自动下载：优先国内镜像 `hf-mirror.com`，失败回退 `huggingface.co`；也可手动推到 `/sdcard/WearLlama/` 自动识别
   - 中文按句切块：每块 ≤240 字、块间重叠 40 字，最多 1500 段（约 36 万字），按文件公平分配额度
   - **流式索引**：边切块边算向量边写 `index.bin`，内存占用与文档总量无关；建索引前卸载对话模型，建完释放向量模型，避免 2GB 手表 OOM
 - **问答**：打开「知识库问答：开」后正常提问；检索时流式扫描索引取 top-3（余弦阈值 0.35），检索完立即释放向量模型再生成；回复上方显示 `📚 x 段（来源文件）`
@@ -38,10 +38,10 @@
 ## 怎么用
 
 ```bash
-# 1. 安装 APK 后选模型（内置直接下，或 adb push 到 /sdcard/Android/data/com.gemmeh.wearllama/files/WearLlama/ 后点扫描）
+# 1. 安装 APK 后选模型（内置直接下，或 adb push 到 /sdcard/WearLlama/ 后点扫描）
 
 # 2. 可选：建知识库
-adb push 我的笔记.md /sdcard/Android/data/com.gemmeh.wearllama/files/WearLlama/知识库/
+adb push 我的笔记.md /sdcard/WearLlama/知识库/
 # → 模型选择页点「重建知识库索引」→ 打开「知识库问答：开」
 
 # 3. 选模型进聊天页，语音或打字发送
@@ -93,7 +93,7 @@ GitHub Releases 提供 release 签名的测试包（同时附 `SHA256SUMS.txt` �
 
 llama.cpp 首次构建时自动拉取最新 master 到 `app/src/main/cpp/llama.cpp`；CI 在 `.github/workflows/build.yml`（Actions 手动触发，产物为 debug APK）。
 
-权限：仅 `INTERNET`（下载模型/向量模型）和 `WAKE_LOCK`（防熄屏中断）；模型和知识库读写放在应用专属目录 `getExternalFilesDir/WearLlama` 下，不申请任何存储权限。
+权限：`INTERNET`（下载模型/向量模型）、`MANAGE_EXTERNAL_STORAGE`（读写 `/sdcard/WearLlama`）、`WAKE_LOCK`（防熄屏中断）。
 
 ## 致谢
 

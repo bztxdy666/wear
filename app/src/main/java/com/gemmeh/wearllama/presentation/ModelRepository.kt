@@ -59,12 +59,8 @@ class ModelRepository(private val context: Context) {
 
     fun localModelFile(fileName: String): File = File(modelsDir(), fileName)
 
-    /**
-     * 应用专属外部目录：/sdcard/Android/data/com.gemmeh.wearllama/files/WearLlama/
-     * 用户把 gguf 丢这里，adb push 可写，无需任何存储权限
-     */
-    fun externalModelsDir(): File =
-        File(context.getExternalFilesDir(null) ?: context.filesDir, "WearLlama")
+    /** 外部可读目录：/sdcard/WearLlama/ ，用户把 gguf 丢这里 */
+    fun externalModelsDir(): File = File("/sdcard/WearLlama")
 
     fun ensureExternalDir(): File {
         val dir = externalModelsDir()

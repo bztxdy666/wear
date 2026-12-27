@@ -88,7 +88,7 @@ fun ModelPickerScreen(
                         enabled = activeDownloadModelId == null,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
-                        Text("扫描本地模型目录")
+                        Text("扫描 /sdcard/WearLlama")
                     }
                 }
 

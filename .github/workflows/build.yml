@@ -110,7 +110,7 @@ jobs:
             echo ""
             echo "安装：\`adb install -r WearLlama-release.apk\`"
             echo ""
-            echo "> 模型/知识库放在应用专属外部目录：\`/sdcard/Android/data/com.gemmeh.wearllama/files/WearLlama/\` 与其中的 \`知识库/\`，无需存储权限。"
+            echo "> 模型放在 \`/sdcard/WearLlama/\`，知识库文档放在 \`/sdcard/WearLlama/知识库/\`。"
           } > release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "WearLlama ${TAG}" --notes-file release-notes.md

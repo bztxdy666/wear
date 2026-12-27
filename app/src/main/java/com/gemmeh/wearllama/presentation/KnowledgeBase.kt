@@ -134,17 +134,42 @@ class KnowledgeBase(private val context: Context) {
             return@withContext KbMeta(fileCount = 0, chunkCount = 0, dim = EMBED_DIM)
         }
 
-        // 第一遍：只数总块数，不保留任何文本
-        var total = 0
-        var filesWithContent = 0
+        // 第一遍：只数每个文件的块数，不保留任何文本
+        val entries = ArrayList<Pair<File, Int>>()
         for (f in docs) {
-            if (total >= MAX_CHUNKS) break
             val text = readDocText(f) ?: continue
             val n = chunkText(text).size
-            if (n > 0) filesWithContent++
-            total = minOf(MAX_CHUNKS, total + n)
+            if (n > 0) entries.add(f to n)
         }
-        if (total == 0) {
+        if (entries.isEmpty()) {
+            indexFile().delete()
+            return@withContext KbMeta(fileCount = docs.size, chunkCount = 0, dim = EMBED_DIM)
+        }
+
+        // 按文件公平分配 MAX_CHUNKS 配额：先给每个文件保底，剩余额度再按顺序补给，
+        // 避免排在前面的一个大文件把 1500 段全吃光、其它文件一个都索引不到
+        val quota = IntArray(entries.size)
+        var remaining = MAX_CHUNKS
+        val base = maxOf(1, MAX_CHUNKS / entries.size)
+        for (i in entries.indices) {
+            val take = minOf(entries[i].second, base, remaining)
+            quota[i] = take
+            remaining -= take
+        }
+        var progressed = true
+        while (remaining > 0 && progressed) {
+            progressed = false
+            for (i in entries.indices) {
+                if (remaining <= 0) break
+                if (quota[i] < entries[i].second) {
+                    quota[i]++
+                    remaining--
+                    progressed = true
+                }
+            }
+        }
+        val total = quota.sum()
+        if (total <= 0) {
             indexFile().delete()
             return@withContext KbMeta(fileCount = docs.size, chunkCount = 0, dim = EMBED_DIM)
         }
@@ -155,21 +180,28 @@ class KnowledgeBase(private val context: Context) {
         body.delete()
         tmp.delete()
         var done = 0
+        var filesIndexed = 0
         try {
             DataOutputStream(BufferedOutputStream(body.outputStream())).use { out ->
-                loop@ for (f in docs) {
-                    if (done >= MAX_CHUNKS) break
+                loop@ for (i in entries.indices) {
+                    if (done >= total) break
+                    val limit = quota[i]
+                    if (limit <= 0) continue
+                    val f = entries[i].first
                     val text = readDocText(f) ?: continue
+                    var taken = 0
                     for (piece in chunkText(text)) {
-                        if (done >= MAX_CHUNKS) break@loop
+                        if (taken >= limit || done >= total) break
                         val vec = embed(piece) ?: error("向量模型不可用")
                         out.writeUTF(f.name)
                         out.writeUTF(piece)
                         out.writeInt(vec.size)
                         for (v in vec) out.writeFloat(v)
                         done++
+                        taken++
                         onProgress(done, total)
                     }
+                    if (taken > 0) filesIndexed++
                 }
                 out.flush()
             }
@@ -182,7 +214,7 @@ class KnowledgeBase(private val context: Context) {
                 out.writeInt(MAGIC)
                 out.writeInt(VERSION)
                 out.writeInt(EMBED_DIM)
-                out.writeInt(filesWithContent)
+                out.writeInt(filesIndexed)
                 out.writeInt(done)
                 out.flush()
                 body.inputStream().use { input ->
@@ -196,7 +228,7 @@ class KnowledgeBase(private val context: Context) {
             }
             if (target.exists()) target.delete()
             if (!tmp.renameTo(target)) error("无法写入索引文件")
-            KbMeta(fileCount = filesWithContent, chunkCount = done, dim = EMBED_DIM)
+            KbMeta(fileCount = filesIndexed, chunkCount = done, dim = EMBED_DIM)
         } catch (t: Throwable) {
             tmp.delete()
             throw t

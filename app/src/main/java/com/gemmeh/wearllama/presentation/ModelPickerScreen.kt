@@ -1,5 +1,6 @@
 package com.gemmeh.wearllama.presentation
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -358,6 +359,7 @@ private fun EditorPage(
     onCancel: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    BackHandler(onBack = onCancel)
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),

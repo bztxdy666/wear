@@ -2,8 +2,11 @@ package com.gemmeh.wearllama.presentation
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -13,7 +16,13 @@ data class WebResult(
     val url: String,
 )
 
-/** 解析必应 RSS 搜索结果的纯 Kotlin 逻辑（可单测） */
+data class WebSearchConfig(
+    val provider: String = "bing",
+    val apiKey: String = "",
+    val apiUrl: String = "",
+)
+
+/** 解析搜索结果 JSON / RSS 的纯 Kotlin 逻辑（可单测） */
 object WebSearchParser {
     private val itemRegex = Regex("<item>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val titleRegex = Regex("<title>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
@@ -39,6 +48,75 @@ object WebSearchParser {
             )
         }
         return results
+    }
+
+    /** Tavily: {"results":[{"title":"","url":"","content":""}]} */
+    fun parseTavily(json: String, maxResults: Int = 3): List<WebResult> {
+        if (json.isBlank() || maxResults <= 0) return emptyList()
+        return try {
+            val arr = JSONObject(json).optJSONArray("results") ?: return emptyList()
+            val out = ArrayList<WebResult>()
+            for (i in 0 until arr.length()) {
+                if (out.size >= maxResults) break
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    WebResult(
+                        title = o.optString("title").take(120),
+                        snippet = o.optString("content").replace(Regex("\\s+"), " ").trim().take(240),
+                        url = o.optString("url"),
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /** Serper.dev: {"organic":[{"title":"","link":"","snippet":""}]} */
+    fun parseSerper(json: String, maxResults: Int = 3): List<WebResult> {
+        if (json.isBlank() || maxResults <= 0) return emptyList()
+        return try {
+            val arr = JSONObject(json).optJSONArray("organic") ?: return emptyList()
+            val out = ArrayList<WebResult>()
+            for (i in 0 until arr.length()) {
+                if (out.size >= maxResults) break
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    WebResult(
+                        title = o.optString("title").take(120),
+                        snippet = o.optString("snippet").replace(Regex("\\s+"), " ").trim().take(240),
+                        url = o.optString("link"),
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /** SearXNG: {"results":[{"title":"","url":"","content":""}]} */
+    fun parseSearxng(json: String, maxResults: Int = 3): List<WebResult> {
+        if (json.isBlank() || maxResults <= 0) return emptyList()
+        return try {
+            val arr = JSONObject(json).optJSONArray("results") ?: return emptyList()
+            val out = ArrayList<WebResult>()
+            for (i in 0 until arr.length()) {
+                if (out.size >= maxResults) break
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    WebResult(
+                        title = o.optString("title").take(120),
+                        snippet = o.optString("content").replace(Regex("\\s+"), " ").trim().take(240),
+                        url = o.optString("url"),
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     private fun clean(raw: String): String {
@@ -68,7 +146,12 @@ object WebSearchParser {
     }
 }
 
-/** 联网搜索：免 key，走 cn.bing.com 的 RSS 结果（标题 + 摘要 + 链接） */
+/**
+ * 联网搜索：默认必应 RSS（免 key）；也可在设置里填搜索 API：
+ *  - Tavily：API Key 必填，POST https://api.tavily.com/search
+ *  - Serper：API Key 必填，POST https://google.serper.dev/search
+ *  - SearXNG：API 地址（如 https://searx.example.com）必填，GET /search?format=json
+ */
 class WebSearch {
 
     private val client = OkHttpClient.Builder()
@@ -77,25 +160,111 @@ class WebSearch {
         .callTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    suspend fun search(query: String, maxResults: Int = 3): List<WebResult> = withContext(Dispatchers.IO) {
+    suspend fun search(
+        query: String,
+        config: WebSearchConfig = WebSearchConfig(),
+        maxResults: Int = 3,
+    ): List<WebResult> = withContext(Dispatchers.IO) {
         val q = query.trim().take(120)
         if (q.isEmpty()) return@withContext emptyList()
-        val url = "https://cn.bing.com/search?format=rss&setlang=zh-Hans&q=" + URLEncoder.encode(q, "UTF-8")
+        when (config.provider) {
+            "tavily" -> searchTavily(q, config, maxResults)
+            "serper" -> searchSerper(q, config, maxResults)
+            "searxng" -> searchSearxng(q, config, maxResults)
+            else -> searchBingRss(q, maxResults)
+        }
+    }
+
+    private fun searchBingRss(query: String, maxResults: Int): List<WebResult> {
+        val url = "https://cn.bing.com/search?format=rss&setlang=zh-Hans&q=" + URLEncoder.encode(query, "UTF-8")
+        val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+            val body = response.body?.string() ?: return emptyList()
+            return WebSearchParser.parseBingRss(body, maxResults)
+        }
+    }
+
+    private fun searchTavily(query: String, config: WebSearchConfig, maxResults: Int): List<WebResult> {
+        val key = config.apiKey.trim()
+        if (key.isEmpty()) throw IllegalStateException("未配置 API Key")
+        val url = config.apiUrl.trim().ifEmpty { "https://api.tavily.com/search" }
+        val json = JSONObject()
+            .put("api_key", key)
+            .put("query", query)
+            .put("max_results", maxResults)
+            .put("search_depth", "basic")
+            .toString()
         val request = Request.Builder()
             .url(url)
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14; Wear OS) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
-            )
+            .header("Authorization", "Bearer $key")
+            .header("User-Agent", USER_AGENT)
+            .post(json.toRequestBody(JSON_MEDIA_TYPE))
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
-            val body = response.body?.string() ?: return@withContext emptyList()
-            WebSearchParser.parseBingRss(body, maxResults)
+            val body = response.body?.string() ?: return emptyList()
+            return WebSearchParser.parseTavily(body, maxResults)
+        }
+    }
+
+    private fun searchSerper(query: String, config: WebSearchConfig, maxResults: Int): List<WebResult> {
+        val key = config.apiKey.trim()
+        if (key.isEmpty()) throw IllegalStateException("未配置 API Key")
+        val url = config.apiUrl.trim().ifEmpty { "https://google.serper.dev/search" }
+        val json = JSONObject()
+            .put("q", query)
+            .put("num", maxResults)
+            .toString()
+        val request = Request.Builder()
+            .url(url)
+            .header("X-API-KEY", key)
+            .header("User-Agent", USER_AGENT)
+            .post(json.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+            val body = response.body?.string() ?: return emptyList()
+            return WebSearchParser.parseSerper(body, maxResults)
+        }
+    }
+
+    private fun searchSearxng(query: String, config: WebSearchConfig, maxResults: Int): List<WebResult> {
+        val base = config.apiUrl.trim().trimEnd('/')
+        if (base.isEmpty()) throw IllegalStateException("未配置 API 地址")
+        val url = "$base/search?format=json&q=" + URLEncoder.encode(query, "UTF-8")
+        val builder = Request.Builder().url(url).header("User-Agent", USER_AGENT)
+        if (config.apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${config.apiKey.trim()}")
+        client.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+            val body = response.body?.string() ?: return emptyList()
+            return WebSearchParser.parseSearxng(body, maxResults)
         }
     }
 
     companion object {
+        const val PROVIDER_BING = "bing"
+        const val PROVIDER_TAVILY = "tavily"
+        const val PROVIDER_SERPER = "serper"
+        const val PROVIDER_SEARXNG = "searxng"
+        const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Wear OS) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        val PROVIDERS = listOf(
+            PROVIDER_BING to "必应 RSS",
+            PROVIDER_TAVILY to "Tavily",
+            PROVIDER_SERPER to "Serper",
+            PROVIDER_SEARXNG to "SearXNG",
+        )
+
+        fun providerLabel(id: String): String =
+            PROVIDERS.firstOrNull { it.first == id }?.second ?: "必应 RSS"
+
+        fun nextProvider(id: String): String {
+            val idx = PROVIDERS.indexOfFirst { it.first == id }
+            return PROVIDERS[(idx + 1) % PROVIDERS.size].first
+        }
+
         fun buildPrompt(question: String, results: List<WebResult>): String {
             val sb = StringBuilder()
             sb.append("【联网搜索结果】\n")

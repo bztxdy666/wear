@@ -94,6 +94,9 @@ class MainActivity : ComponentActivity() {
     private val kbFiles = mutableStateOf(0)
     private val kbChunks = mutableStateOf(0)
     private val webSearchEnabled = mutableStateOf(false)
+    private val searchProvider = mutableStateOf(WebSearch.PROVIDER_BING)
+    private val searchApiKey = mutableStateOf("")
+    private val searchApiUrl = mutableStateOf("")
     private val webSearch by lazy { WebSearch() }
 
     private lateinit var engine: InferenceEngine
@@ -145,6 +148,12 @@ class MainActivity : ComponentActivity() {
             .getBoolean(KEY_KB_ENABLED, false)
         webSearchEnabled.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getBoolean(KEY_WEB_SEARCH, false)
+        searchProvider.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_SEARCH_PROVIDER, WebSearch.PROVIDER_BING) ?: WebSearch.PROVIDER_BING
+        searchApiKey.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_SEARCH_API_KEY, "") ?: ""
+        searchApiUrl.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_SEARCH_API_URL, "") ?: ""
         refreshKnowledgeStatus()
 
         setContent {
@@ -195,6 +204,12 @@ class MainActivity : ComponentActivity() {
                         onKbRefresh = { refreshKnowledgeStatus() },
                         webSearchEnabled = webSearchEnabled.value,
                         onWebSearchToggle = { toggleWebSearch() },
+                        searchProvider = searchProvider.value,
+                        searchApiKey = searchApiKey.value,
+                        searchApiUrl = searchApiUrl.value,
+                        onSearchConfigChange = { provider, key, url ->
+                            updateSearchConfig(provider, key, url)
+                        },
                     )
 
                     ScreenState.Chat -> WearChatScreen(
@@ -422,7 +437,10 @@ class MainActivity : ComponentActivity() {
                 // 联网搜索：知识库没有命中（或未开启知识库）且开启了联网时，用必应结果作为资料
                 if (!kbHit && webSearchEnabled.value) {
                     val webNote = try {
-                        val results = webSearch.search(userText)
+                        val results = webSearch.search(
+                            userText,
+                            WebSearchConfig(searchProvider.value, searchApiKey.value, searchApiUrl.value),
+                        )
                         if (results.isNotEmpty()) {
                             promptForModel = WebSearch.buildPrompt(userText, results)
                             "🌐 %d 条结果 · ".format(results.size)
@@ -649,6 +667,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun updateSearchConfig(provider: String, apiKey: String, apiUrl: String) {
+        searchProvider.value = provider
+        searchApiKey.value = apiKey
+        searchApiUrl.value = apiUrl
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_SEARCH_PROVIDER, provider)
+            .putString(KEY_SEARCH_API_KEY, apiKey)
+            .putString(KEY_SEARCH_API_URL, apiUrl)
+            .apply()
+    }
+
     private fun toggleWebSearch() {
         val next = !webSearchEnabled.value
         webSearchEnabled.value = next
@@ -786,6 +815,9 @@ class MainActivity : ComponentActivity() {
         private const val KEY_MAX_TURNS = "max_turns"
         private const val KEY_KB_ENABLED = "kb_enabled"
         private const val KEY_WEB_SEARCH = "web_search"
+        private const val KEY_SEARCH_PROVIDER = "search_provider"
+        private const val KEY_SEARCH_API_KEY = "search_api_key"
+        private const val KEY_SEARCH_API_URL = "search_api_url"
         private val MAX_TURNS_OPTIONS = listOf(2, 4, 6, 8, 12, 0)
         private val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384)
         private val THREAD_OPTIONS = listOf(0, 2, 3, 4, 6, 8)

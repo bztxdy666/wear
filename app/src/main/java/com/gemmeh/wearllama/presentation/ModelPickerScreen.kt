@@ -55,10 +55,18 @@ fun ModelPickerScreen(
     onKbRefresh: () -> Unit = {},
     webSearchEnabled: Boolean = false,
     onWebSearchToggle: () -> Unit = {},
+    searchProvider: String = WebSearch.PROVIDER_BING,
+    searchApiKey: String = "",
+    searchApiUrl: String = "",
+    onSearchConfigChange: (provider: String, apiKey: String, apiUrl: String) -> Unit = { _, _, _ -> },
 ) {
     val listState = rememberTransformingLazyColumnState()
     var editingSystemPrompt by remember { mutableStateOf(false) }
     var systemPromptDraft by remember { mutableStateOf(systemPrompt) }
+    var editingSearchConfig by remember { mutableStateOf(false) }
+    var providerDraft by remember { mutableStateOf(searchProvider) }
+    var apiKeyDraft by remember { mutableStateOf(searchApiKey) }
+    var apiUrlDraft by remember { mutableStateOf(searchApiUrl) }
 
     AppScaffold(timeText = { TimeText() }) {
         ScreenScaffold(scrollState = listState) { contentPadding ->
@@ -226,8 +234,23 @@ fun ModelPickerScreen(
                 }
 
                 item {
+                    Button(
+                        onClick = {
+                            providerDraft = searchProvider
+                            apiKeyDraft = searchApiKey
+                            apiUrlDraft = searchApiUrl
+                            editingSearchConfig = true
+                        },
+                        enabled = activeDownloadModelId == null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) {
+                        Text("联网 API：${WebSearch.providerLabel(searchProvider)}")
+                    }
+                }
+
+                item {
                     Text(
-                        text = if (webSearchEnabled) "知识库未命中时用必应搜索结果回答"
+                        text = if (webSearchEnabled) "知识库未命中时联网搜索后回答"
                         else "打开后可在知识库未命中时联网搜索",
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
@@ -282,6 +305,44 @@ fun ModelPickerScreen(
                         Text("保存")
                     }
                     Button(onClick = { editingSystemPrompt = false }) {
+                        Text("取消")
+                    }
+                }
+            }
+        }
+    }
+
+    if (editingSearchConfig) {
+        Dialog(onDismissRequest = { editingSearchConfig = false }) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().padding(8.dp),
+            ) {
+                Button(onClick = { providerDraft = WebSearch.nextProvider(providerDraft) }) {
+                    Text("搜索源：${WebSearch.providerLabel(providerDraft)}")
+                }
+                Text("API Key")
+                BasicTextField(
+                    value = apiKeyDraft,
+                    onValueChange = { apiKeyDraft = it },
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("API 地址（SearXNG 必填，其它留空用默认）")
+                BasicTextField(
+                    value = apiUrlDraft,
+                    onValueChange = { apiUrlDraft = it },
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        onSearchConfigChange(providerDraft, apiKeyDraft.trim(), apiUrlDraft.trim())
+                        editingSearchConfig = false
+                    }) {
+                        Text("保存")
+                    }
+                    Button(onClick = { editingSearchConfig = false }) {
                         Text("取消")
                     }
                 }

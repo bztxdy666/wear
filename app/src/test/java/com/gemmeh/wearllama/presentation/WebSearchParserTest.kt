@@ -52,6 +52,46 @@ class WebSearchParserTest {
     }
 
     @Test
+    fun parseTavily_parsesResults() {
+        val json = """{"results":[
+            {"title":"结果一","url":"https://a.example","content":"  第一条   摘要  "},
+            {"title":"结果二","url":"https://b.example","content":"第二条摘要"}
+        ]}"""
+        val results = WebSearchParser.parseTavily(json, maxResults = 1)
+        assertEquals(1, results.size)
+        assertEquals("结果一", results[0].title)
+        assertEquals("https://a.example", results[0].url)
+        assertEquals("第一条 摘要", results[0].snippet)
+        assertEquals(0, WebSearchParser.parseTavily("{bad json", 3).size)
+    }
+
+    @Test
+    fun parseSerper_parsesOrganicResults() {
+        val json = """{"organic":[
+            {"title":"Serper 结果","link":"https://s.example","snippet":"Serper 摘要"}
+        ]}"""
+        val results = WebSearchParser.parseSerper(json, maxResults = 3)
+        assertEquals(1, results.size)
+        assertEquals("Serper 结果", results[0].title)
+        assertEquals("https://s.example", results[0].url)
+        assertEquals("Serper 摘要", results[0].snippet)
+    }
+
+    @Test
+    fun parseSearxng_parsesResultsAndRespectsLimit() {
+        val json = """{"results":[
+            {"title":"一","url":"https://1.example","content":"内容1"},
+            {"title":"二","url":"https://2.example","content":"内容2"}
+        ]}"""
+        val results = WebSearchParser.parseSearxng(json, maxResults = 2)
+        assertEquals(2, results.size)
+        assertEquals("内容2", results[1].snippet)
+        assertEquals(listOf("bing", "tavily", "serper", "searxng"), WebSearch.PROVIDERS.map { it.first })
+        assertEquals("Tavily", WebSearch.providerLabel(WebSearch.PROVIDER_TAVILY))
+        assertEquals(WebSearch.PROVIDER_SERPER, WebSearch.nextProvider(WebSearch.PROVIDER_TAVILY))
+    }
+
+    @Test
     fun buildPrompt_containsResultsAndRules() {
         val prompt = WebSearch.buildPrompt(
             "咖啡店 wifi 密码是什么",

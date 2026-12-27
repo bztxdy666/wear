@@ -14,8 +14,8 @@ android {
         applicationId "com.gemmeh.wearllama"
         minSdk 33
         targetSdk 34
-        versionCode 4
-        versionName "0.2.2"
+        versionCode 5
+        versionName "0.2.3"
 
         externalNativeBuild {
             cmake {
@@ -92,6 +92,7 @@ dependencies {
     implementation libs.wear.tooling.preview
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation "junit:junit:4.13.2"
+    testImplementation "org.json:json:20240303"
     androidTestImplementation platform(libs.compose.bom)
     androidTestImplementation libs.ui.test.junit4
     debugImplementation libs.ui.test.manifest

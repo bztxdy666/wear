@@ -94,4 +94,4 @@ llama.cpp 首次构建时自动拉取最新 master 到 `app/src/main/cpp/llama.c
 
 ## License
 
-[MIT](LICENSE) © 2026 bztxdy666
+[MIT](LICENSE) © 2026 bztxdy666 · 基于 [Ni-co-la-s/WearLlama](https://github.com/Ni-co-la-s/WearLlama) 修改

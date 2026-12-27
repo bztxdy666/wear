@@ -65,7 +65,11 @@ jobs:
             cp app/build/outputs/apk/release/app-release.apk dist/WearLlama-release.apk
           fi
           cd dist
-          sha256sum *.apk > SHA256SUMS.txt
+          if [ -f WearLlama-release.apk ]; then
+            sha256sum WearLlama-release.apk > SHA256SUMS.txt
+          else
+            sha256sum WearLlama-debug.apk > SHA256SUMS.txt
+          fi
           echo "${{ github.sha }}" > COMMIT.txt
           cat SHA256SUMS.txt
           cat COMMIT.txt

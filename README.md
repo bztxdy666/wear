@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-在 Wear OS 手表上**完全离线**运行的本地大模型聊天助手：llama.cpp 原生推理 + 本地知识库（RAG）。2GB 内存的手表也能跑，实测机型 Galaxy Watch 7。
+在 Wear OS 手表上**本地离线**运行的大模型聊天助手：llama.cpp 原生推理 + 本地知识库（RAG），可选联网搜索。2GB 内存的手表也能跑，实测机型 Galaxy Watch 7。
 
 ## 功能亮点
 
@@ -49,7 +49,7 @@
   - **SearXNG**：填自己的实例地址（如 `https://searx.example.com`），API Key 可选
   - 取前 3 条标题 + 摘要 + 链接，拼成 `【联网搜索结果】` 发给模型，要求标注引用来源
 - 状态栏会显示 `🌐 3 条结果`；没有结果显示 `🌐 无结果`，网络失败显示 `🌐 联网失败` 并回退普通聊天
-- 注意：开启后会把你的问题发给必应搜索，介意隐私可保持关闭；联网结果可能不准确，以来源链接为准
+- 注意：开启后会把你的问题发给所选搜索服务（默认必应；填 API 则发给对应服务商），API Key 只保存在本机；联网结果可能不准确，以来源链接为准
 
 ## 怎么用
 
@@ -84,6 +84,7 @@ adb push 我的笔记.md /sdcard/WearLlama/知识库/
 - 2GB 手表建议上下文 2048~4096，8192 以上容易 OOM
 - 知识库只支持 UTF-8 `.txt` / `.md`；PDF/Word/图片需先转文字
 - 知识库单文件 ≤1.5MB、最多 1500 段，超出会被忽略
+- 联网搜索依赖手表网络和第三方搜索服务，失败时自动回退普通聊天；开启后问题会发送给搜索服务商
 - 个人 POC，不是成熟商业产品
 
 ## 测试
@@ -93,7 +94,7 @@ adb push 我的笔记.md /sdcard/WearLlama/知识库/
 ```
 
 - `KbCoreTest`：中文切块（句末标点、超长句硬切+重叠、丢弃短碎片、换行归一化）、按文件公平配额分配、`index.bin` 头校验与读写回环、余弦检索 top-k 与阈值过滤。核心逻辑在 `KbCore.kt`，为纯 Kotlin，不依赖 Android API。
-- `WebSearchParserTest`：必应 RSS 解析、HTML 标签/XML 实体清理、结果条数限制、联网 prompt 拼接。
+- `WebSearchParserTest`：必应 RSS / Tavily / Serper / SearXNG 结果解析、HTML 标签/XML 实体清理、结果条数限制、联网 prompt 拼接。
 
 ## 构建
 
@@ -108,7 +109,7 @@ cd wear
 
 GitHub Releases 提供 release 签名的测试包（同时附 `SHA256SUMS.txt` 与 `COMMIT.txt` 记录来源 commit）。
 
-llama.cpp 首次构建时自动拉取最新 master 到 `app/src/main/cpp/llama.cpp`；CI 在 `.github/workflows/build.yml`（Actions 手动触发，产物为 debug APK）。
+llama.cpp 首次构建时自动拉取最新 master 到 `app/src/main/cpp/llama.cpp`；CI 在 `.github/workflows/build.yml`（Actions 手动触发；填写 `release_tag` 时自动构建签名 release 包并发布 Release，附 `WearLlama-release.apk`、`SHA256SUMS.txt`、`COMMIT.txt`）。
 
 权限：`INTERNET`（下载模型/向量模型）、`MANAGE_EXTERNAL_STORAGE`（读写 `/sdcard/WearLlama`）、`WAKE_LOCK`（防熄屏中断）。
 

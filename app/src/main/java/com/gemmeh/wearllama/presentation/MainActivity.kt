@@ -93,6 +93,8 @@ class MainActivity : ComponentActivity() {
     private val kbStatus = mutableStateOf("")
     private val kbFiles = mutableStateOf(0)
     private val kbChunks = mutableStateOf(0)
+    private val webSearchEnabled = mutableStateOf(false)
+    private val webSearch by lazy { WebSearch() }
 
     private lateinit var engine: InferenceEngine
     private var currentModelId: String? = null
@@ -141,6 +143,8 @@ class MainActivity : ComponentActivity() {
             .getInt(KEY_MAX_TURNS, 6)
         kbEnabled.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getBoolean(KEY_KB_ENABLED, false)
+        webSearchEnabled.value = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(KEY_WEB_SEARCH, false)
         refreshKnowledgeStatus()
 
         setContent {
@@ -189,6 +193,8 @@ class MainActivity : ComponentActivity() {
                         kbStatus = kbStatus.value,
                         onKbRebuild = { rebuildKnowledgeBase() },
                         onKbRefresh = { refreshKnowledgeStatus() },
+                        webSearchEnabled = webSearchEnabled.value,
+                        onWebSearchToggle = { toggleWebSearch() },
                     )
 
                     ScreenState.Chat -> WearChatScreen(
@@ -379,6 +385,7 @@ class MainActivity : ComponentActivity() {
                 // 知识库检索（RAG）：命中则把资料拼进本次提问里
                 var promptForModel = userText
                 var ragNote = ""
+                var kbHit = false
                 if (kbEnabled.value) {
                     try {
                         val embedFile = kb.embeddingModelFile()
@@ -390,6 +397,7 @@ class MainActivity : ComponentActivity() {
                                     promptForModel = kb.buildPrompt(userText, hits)
                                     val sources = hits.map { it.chunk.source }.distinct().joinToString("、")
                                     ragNote = "📚 %d 段（%s）· ".format(hits.size, sources)
+                                    kbHit = true
                                 } else {
                                     ragNote = "📚 未命中 · "
                                 }
@@ -409,6 +417,23 @@ class MainActivity : ComponentActivity() {
                         } catch (_: Throwable) {
                         }
                     }
+                }
+
+                // 联网搜索：知识库没有命中（或未开启知识库）且开启了联网时，用必应结果作为资料
+                if (!kbHit && webSearchEnabled.value) {
+                    val webNote = try {
+                        val results = webSearch.search(userText)
+                        if (results.isNotEmpty()) {
+                            promptForModel = WebSearch.buildPrompt(userText, results)
+                            "🌐 %d 条结果 · ".format(results.size)
+                        } else {
+                            "🌐 无结果 · "
+                        }
+                    } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
+                        "🌐 联网失败 · "
+                    }
+                    ragNote = webNote + ragNote
                 }
 
                 val sb = StringBuilder()
@@ -624,6 +649,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun toggleWebSearch() {
+        val next = !webSearchEnabled.value
+        webSearchEnabled.value = next
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putBoolean(KEY_WEB_SEARCH, next)
+            .apply()
+    }
+
     /** 只刷新文档数 / 索引状态，不重新计算向量 */
     private fun refreshKnowledgeStatus() {
         if (kbBusy.value) return
@@ -752,6 +785,7 @@ class MainActivity : ComponentActivity() {
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_MAX_TURNS = "max_turns"
         private const val KEY_KB_ENABLED = "kb_enabled"
+        private const val KEY_WEB_SEARCH = "web_search"
         private val MAX_TURNS_OPTIONS = listOf(2, 4, 6, 8, 12, 0)
         private val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384)
         private val THREAD_OPTIONS = listOf(0, 2, 3, 4, 6, 8)

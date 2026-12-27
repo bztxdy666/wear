@@ -53,6 +53,8 @@ fun ModelPickerScreen(
     kbStatus: String = "",
     onKbRebuild: () -> Unit = {},
     onKbRefresh: () -> Unit = {},
+    webSearchEnabled: Boolean = false,
+    onWebSearchToggle: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
     var editingSystemPrompt by remember { mutableStateOf(false) }
@@ -205,6 +207,31 @@ fun ModelPickerScreen(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                         )
                     }
+                }
+
+                item {
+                    ListHeader {
+                        Text("联网")
+                    }
+                }
+
+                item {
+                    Button(
+                        onClick = onWebSearchToggle,
+                        enabled = !kbBusy && activeDownloadModelId == null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) {
+                        Text(if (webSearchEnabled) "联网搜索：开" else "联网搜索：关")
+                    }
+                }
+
+                item {
+                    Text(
+                        text = if (webSearchEnabled) "知识库未命中时用必应搜索结果回答"
+                        else "打开后可在知识库未命中时联网搜索",
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    )
                 }
 
                 item {

@@ -1,12 +1,20 @@
 package com.gemmeh.wearllama.presentation
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,9 +22,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
@@ -67,6 +77,61 @@ fun ModelPickerScreen(
     var providerDraft by remember { mutableStateOf(searchProvider) }
     var apiKeyDraft by remember { mutableStateOf(searchApiKey) }
     var apiUrlDraft by remember { mutableStateOf(searchApiUrl) }
+
+    if (editingSystemPrompt) {
+        AppScaffold {
+            EditorPage(
+                title = "系统提示词",
+                onSave = {
+                    onSystemPromptChange(systemPromptDraft)
+                    editingSystemPrompt = false
+                },
+                onCancel = { editingSystemPrompt = false },
+            ) {
+                Text("给模型的系统指令（可留空）", fontSize = 12.sp)
+                EditorField(
+                    value = systemPromptDraft,
+                    onValueChange = { systemPromptDraft = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
+                )
+            }
+        }
+        return
+    }
+
+    if (editingSearchConfig) {
+        AppScaffold {
+            EditorPage(
+                title = "联网搜索 API",
+                onSave = {
+                    onSearchConfigChange(providerDraft, apiKeyDraft.trim(), apiUrlDraft.trim())
+                    editingSearchConfig = false
+                },
+                onCancel = { editingSearchConfig = false },
+            ) {
+                Button(
+                    onClick = { providerDraft = WebSearch.nextProvider(providerDraft) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("搜索源：${WebSearch.providerLabel(providerDraft)}", fontSize = 13.sp, textAlign = TextAlign.Center)
+                }
+                Text("点上面按钮切换：必应 / Tavily / Serper / SearXNG", fontSize = 11.sp)
+                Text("API Key（必应可不填）", fontSize = 12.sp)
+                EditorField(
+                    value = apiKeyDraft,
+                    onValueChange = { apiKeyDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("API 地址（SearXNG 必填，其它留空用默认）", fontSize = 12.sp)
+                EditorField(
+                    value = apiUrlDraft,
+                    onValueChange = { apiUrlDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        return
+    }
 
     AppScaffold(timeText = { TimeText() }) {
         ScreenScaffold(scrollState = listState) { contentPadding ->
@@ -284,69 +349,55 @@ fun ModelPickerScreen(
             }
         }
     }
+}
 
-    if (editingSystemPrompt) {
-        Dialog(onDismissRequest = { editingSystemPrompt = false }) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(8.dp),
+@Composable
+private fun EditorPage(
+    title: String,
+    onSave: () -> Unit,
+    onCancel: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, end = 24.dp, top = 32.dp, bottom = 36.dp),
+        ) {
+            Text(title, fontSize = 15.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            content()
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                BasicTextField(
-                    value = systemPromptDraft,
-                    onValueChange = { systemPromptDraft = it },
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        onSystemPromptChange(systemPromptDraft)
-                        editingSystemPrompt = false
-                    }) {
-                        Text("保存")
-                    }
-                    Button(onClick = { editingSystemPrompt = false }) {
-                        Text("取消")
-                    }
+                Button(onClick = onSave, modifier = Modifier.weight(1f)) {
+                    Text("保存", fontSize = 13.sp)
+                }
+                Button(onClick = onCancel, modifier = Modifier.weight(1f)) {
+                    Text("取消", fontSize = 13.sp)
                 }
             }
         }
     }
+}
 
-    if (editingSearchConfig) {
-        Dialog(onDismissRequest = { editingSearchConfig = false }) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth().padding(8.dp),
-            ) {
-                Button(onClick = { providerDraft = WebSearch.nextProvider(providerDraft) }) {
-                    Text("搜索源：${WebSearch.providerLabel(providerDraft)}")
-                }
-                Text("API Key")
-                BasicTextField(
-                    value = apiKeyDraft,
-                    onValueChange = { apiKeyDraft = it },
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text("API 地址（SearXNG 必填，其它留空用默认）")
-                BasicTextField(
-                    value = apiUrlDraft,
-                    onValueChange = { apiUrlDraft = it },
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        onSearchConfigChange(providerDraft, apiKeyDraft.trim(), apiUrlDraft.trim())
-                        editingSearchConfig = false
-                    }) {
-                        Text("保存")
-                    }
-                    Button(onClick = { editingSearchConfig = false }) {
-                        Text("取消")
-                    }
-                }
-            }
-        }
-    }
+@Composable
+private fun EditorField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+        cursorBrush = SolidColor(Color.White),
+        modifier = modifier
+            .background(Color(0xFF202020))
+            .border(1.dp, Color(0xFF666666))
+            .padding(8.dp),
+    )
 }

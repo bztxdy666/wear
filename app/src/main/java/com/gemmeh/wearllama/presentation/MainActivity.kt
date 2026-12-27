@@ -363,7 +363,7 @@ class MainActivity : ComponentActivity() {
                 if (kbEnabled.value) {
                     try {
                         val embedFile = kb.embeddingModelFile()
-                        if (embedFile.exists() && kb.loadIndex()) {
+                        if (embedFile.exists() && kb.readMeta() != null) {
                             val dim = engine.loadEmbedModel(embedFile.absolutePath)
                             if (dim > 0) {
                                 val hits = kb.search(userText, embed = { text -> engine.embed(text) })
@@ -374,12 +374,21 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     ragNote = "📚 未命中 · "
                                 }
+                            } else {
+                                ragNote = "📚 向量模型加载失败 · "
                             }
                         } else {
                             ragNote = "📚 知识库未索引 · "
                         }
                     } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
                         ragNote = "📚 检索失败 · "
+                    } finally {
+                        // 检索完立刻释放 25MB 的向量模型，只留对话模型在内存里，避免 2GB 手表 OOM
+                        try {
+                            engine.unloadEmbedModel()
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
 
@@ -622,20 +631,38 @@ class MainActivity : ComponentActivity() {
                     engine = AiChat.getInferenceEngine(applicationContext)
                     waitUntilInitialized(engine)
                 }
+                // 建索引前先把对话模型卸掉（如果还挂着），避免两个模型同时驻留撑爆内存
+                try {
+                    prepareEngineForReload()
+                } catch (_: Throwable) {
+                }
                 val embedFile = kb.ensureEmbeddingModel { pct ->
                     runOnUiThread { if (kbBusy.value) kbStatus.value = "下载向量模型 $pct%" }
                 }
                 runOnUiThread { if (kbBusy.value) kbStatus.value = "加载向量模型…" }
-                val dim = engine.loadEmbedModel(embedFile.absolutePath)
+                val dim = try {
+                    engine.loadEmbedModel(embedFile.absolutePath)
+                } catch (t: Throwable) {
+                    try { engine.unloadEmbedModel() } catch (_: Throwable) {}
+                    throw t
+                }
                 if (dim <= 0) throw IllegalStateException("向量模型加载失败")
-                val meta = kb.rebuild(
-                    embed = { text -> engine.embed(text) },
-                    onProgress = { done, total ->
-                        runOnUiThread {
-                            if (kbBusy.value) kbStatus.value = "索引中 $done/$total 段"
-                        }
-                    },
-                )
+                val meta = try {
+                    kb.rebuild(
+                        embed = { text -> engine.embed(text) },
+                        onProgress = { done, total ->
+                            runOnUiThread {
+                                if (kbBusy.value) kbStatus.value = "索引中 $done/$total 段"
+                            }
+                        },
+                    )
+                } finally {
+                    // 索引建完/失败都释放向量模型内存
+                    try {
+                        engine.unloadEmbedModel()
+                    } catch (_: Throwable) {
+                    }
+                }
                 runOnUiThread {
                     kbFiles.value = meta.fileCount
                     kbChunks.value = meta.chunkCount

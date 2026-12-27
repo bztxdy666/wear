@@ -39,16 +39,9 @@ data class KbMeta(
     val dim: Int,
 )
 
-data class KbDoc(
-    val name: String,
-    val text: String,
-)
-
 class KnowledgeBase(private val context: Context) {
 
     private val client = OkHttpClient()
-    private var chunks: List<KbChunk> = emptyList()
-    private var loaded = false
 
     companion object {
         const val EMBED_MODEL_FILE = "bge-small-zh-v1.5-q8_0.gguf"
@@ -78,7 +71,9 @@ class KnowledgeBase(private val context: Context) {
         private const val LEGACY_KB_DIR = "/sdcard/WearLlama/kb"
 
         private const val MAGIC = 0x4B423031 // "KB01"
-        private const val VERSION = 1
+
+        /** v2：流式索引（不整体读入内存）；切块规则/布局变化都要递增版本让旧索引失效 */
+        private const val VERSION = 2
         private val DOC_EXTENSIONS = setOf("txt", "md", "markdown", "text")
     }
 
@@ -102,9 +97,7 @@ class KnowledgeBase(private val context: Context) {
             .sortedBy { it.name }
     }
 
-    fun hasIndex(): Boolean = chunks.isNotEmpty()
-
-    fun chunkCount(): Int = chunks.size
+    fun hasIndex(): Boolean = readMeta() != null
 
     /** 只读索引头，用于启动时显示"已索引 N 文件 / M 段" */
     fun readMeta(): KbMeta? {
@@ -125,92 +118,132 @@ class KnowledgeBase(private val context: Context) {
         }
     }
 
-    /** 把 index.bin 读进内存；已读过则直接返回是否有索引 */
-    fun loadIndex(): Boolean {
-        if (loaded) return chunks.isNotEmpty()
-        loaded = true
-        if (readMeta() == null) {
-            chunks = emptyList()
-            return false
-        }
-        return try {
-            DataInputStream(BufferedInputStream(indexFile().inputStream())).use { inp ->
-                inp.readInt() // magic
-                inp.readInt() // version
-                inp.readInt() // dim
-                inp.readInt() // fileCount
-                val count = inp.readInt()
-                val list = ArrayList<KbChunk>(count)
-                repeat(count) {
-                    val source = inp.readUTF()
-                    val text = inp.readUTF()
-                    val dim = inp.readInt()
-                    val vec = FloatArray(dim) { inp.readFloat() }
-                    list.add(KbChunk(source, text, vec))
-                }
-                chunks = list
-            }
-            chunks.isNotEmpty()
-        } catch (_: Throwable) {
-            chunks = emptyList()
-            false
-        }
-    }
-
     /**
-     * 全量重建索引：扫描文档 -> 切块 -> 逐块取向量 -> 写 index.bin。
+     * 全量重建索引（流式，内存占用与文档总大小无关）：
+     *  第一遍只数总块数（读完一个文件就丢）→ 第二遍逐个文件切块、逐块取向量、直接写临时文件
+     *  → 最后拼上文件头 rename 成 index.bin。整个过程最多只持有一个文件的文本 + 一个块 + 一个向量。
      * @param embed 由 InferenceEngine.embed 提供（返回 L2 归一化向量）
      */
     suspend fun rebuild(
         embed: suspend (String) -> FloatArray?,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): KbMeta = withContext(Dispatchers.IO) {
-        val docs = readDocs()
-
-        // 先切块，得到总块数，方便报进度
-        val pairs = ArrayList<Pair<String, String>>()
-        for (doc in docs) {
-            if (pairs.size >= MAX_CHUNKS) break
-            for (piece in chunkText(doc.text)) {
-                if (pairs.size >= MAX_CHUNKS) break
-                pairs.add(doc.name to piece)
-            }
+        val docs = listDocs()
+        if (docs.isEmpty()) {
+            indexFile().delete()
+            return@withContext KbMeta(fileCount = 0, chunkCount = 0, dim = EMBED_DIM)
         }
 
-        if (pairs.isEmpty()) {
-            chunks = emptyList()
-            loaded = true
+        // 第一遍：只数总块数，不保留任何文本
+        var total = 0
+        var filesWithContent = 0
+        for (f in docs) {
+            if (total >= MAX_CHUNKS) break
+            val text = readDocText(f) ?: continue
+            val n = chunkText(text).size
+            if (n > 0) filesWithContent++
+            total = minOf(MAX_CHUNKS, total + n)
+        }
+        if (total == 0) {
             indexFile().delete()
             return@withContext KbMeta(fileCount = docs.size, chunkCount = 0, dim = EMBED_DIM)
         }
 
-        val newChunks = ArrayList<KbChunk>(pairs.size)
-        pairs.forEachIndexed { index, (source, text) ->
-            val vec = embed(text) ?: error("向量模型不可用")
-            newChunks.add(KbChunk(source = source, text = text, vector = vec))
-            onProgress(index + 1, pairs.size)
+        val target = indexFile()
+        val body = File(target.absolutePath + ".body")
+        val tmp = File(target.absolutePath + ".tmp")
+        body.delete()
+        tmp.delete()
+        var done = 0
+        try {
+            DataOutputStream(BufferedOutputStream(body.outputStream())).use { out ->
+                loop@ for (f in docs) {
+                    if (done >= MAX_CHUNKS) break
+                    val text = readDocText(f) ?: continue
+                    for (piece in chunkText(text)) {
+                        if (done >= MAX_CHUNKS) break@loop
+                        val vec = embed(piece) ?: error("向量模型不可用")
+                        out.writeUTF(f.name)
+                        out.writeUTF(piece)
+                        out.writeInt(vec.size)
+                        for (v in vec) out.writeFloat(v)
+                        done++
+                        onProgress(done, total)
+                    }
+                }
+                out.flush()
+            }
+            if (done == 0) {
+                indexFile().delete()
+                return@withContext KbMeta(fileCount = docs.size, chunkCount = 0, dim = EMBED_DIM)
+            }
+            // 写最终索引：文件头 + body 原样拷贝（流式拷贝，不占内存）
+            DataOutputStream(BufferedOutputStream(tmp.outputStream())).use { out ->
+                out.writeInt(MAGIC)
+                out.writeInt(VERSION)
+                out.writeInt(EMBED_DIM)
+                out.writeInt(filesWithContent)
+                out.writeInt(done)
+                out.flush()
+                body.inputStream().use { input ->
+                    val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r < 0) break
+                        out.write(buf, 0, r)
+                    }
+                }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) error("无法写入索引文件")
+            KbMeta(fileCount = filesWithContent, chunkCount = done, dim = EMBED_DIM)
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        } finally {
+            body.delete()
         }
-
-        writeIndex(fileCount = docs.size, list = newChunks)
-        chunks = newChunks
-        loaded = true
-        KbMeta(fileCount = docs.size, chunkCount = newChunks.size, dim = newChunks.first().vector.size)
     }
 
-    /** 问题向量化后按余弦相似度取 top-k，低于阈值的丢掉 */
+    /** 问题向量化后按余弦相似度取 top-k，低于阈值的丢掉；顺序扫描 index.bin，不把整库读进内存 */
     suspend fun search(
         question: String,
         embed: suspend (String) -> FloatArray?,
         topK: Int = TOP_K,
         minScore: Float = MIN_SCORE,
     ): List<KbHit> = withContext(Dispatchers.IO) {
-        if (!loadIndex()) return@withContext emptyList()
+        if (readMeta() == null) return@withContext emptyList()
         val q = embed(question) ?: return@withContext emptyList()
-        chunks
-            .map { c -> KbHit(c, dot(q, c.vector)) }
-            .sortedByDescending { it.score }
-            .take(topK)
-            .filter { it.score >= minScore }
+        val hits = ArrayList<KbHit>(topK + 1)
+        var vec = FloatArray(EMBED_DIM)
+        try {
+            DataInputStream(BufferedInputStream(indexFile().inputStream())).use { inp ->
+                inp.readInt() // magic
+                inp.readInt() // version
+                inp.readInt() // dim
+                inp.readInt() // fileCount
+                val count = inp.readInt()
+                for (i in 0 until count) {
+                    val source = inp.readUTF()
+                    val text = inp.readUTF()
+                    val dim = inp.readInt()
+                    if (vec.size != dim) vec = FloatArray(dim)
+                    for (j in 0 until dim) vec[j] = inp.readFloat()
+                    val score = dot(q, vec)
+                    if (score >= minScore) {
+                        val candidate = KbHit(KbChunk(source, text, FloatArray(0)), score)
+                        // 维护 topK 有序小列表（topK 很小，直接插入）
+                        var pos = hits.size
+                        while (pos > 0 && hits[pos - 1].score < score) pos--
+                        hits.add(pos, candidate)
+                        if (hits.size > topK) hits.removeAt(hits.size - 1)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            return@withContext emptyList()
+        }
+        hits
     }
 
     /** 把检索结果拼成给 1B 模型看的 prompt（资料在前、问题在后，规则要短） */
@@ -380,35 +413,14 @@ class KnowledgeBase(private val context: Context) {
         return result
     }
 
-    private fun readDocs(): List<KbDoc> =
-        listDocs().mapNotNull { f ->
-            try {
-                if (f.length() > MAX_DOC_BYTES) null
-                else KbDoc(f.name, f.readText(Charsets.UTF_8))
-            } catch (_: Throwable) {
-                null
-            }
-        }.filter { it.text.isNotBlank() }
-
-    private fun writeIndex(fileCount: Int, list: List<KbChunk>) {
-        val target = indexFile()
-        val tmp = File(target.absolutePath + ".tmp")
-        DataOutputStream(BufferedOutputStream(tmp.outputStream())).use { out ->
-            out.writeInt(MAGIC)
-            out.writeInt(VERSION)
-            out.writeInt(EMBED_DIM)
-            out.writeInt(fileCount)
-            out.writeInt(list.size)
-            for (c in list) {
-                out.writeUTF(c.source)
-                out.writeUTF(c.text)
-                out.writeInt(c.vector.size)
-                for (v in c.vector) out.writeFloat(v)
-            }
+    /** 读取单个文档文本；超限 / 读失败返回 null（调用方用完即丢，不再把全部文档堆在内存） */
+    private fun readDocText(f: File): String? =
+        try {
+            if (f.length() > MAX_DOC_BYTES) null
+            else f.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
         }
-        if (target.exists()) target.delete()
-        if (!tmp.renameTo(target)) error("无法写入索引文件")
-    }
 
     private fun dot(a: FloatArray, b: FloatArray): Float {
         val n = minOf(a.size, b.size)

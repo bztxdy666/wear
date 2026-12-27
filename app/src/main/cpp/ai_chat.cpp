@@ -665,9 +665,11 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_embedLoad(JNIEnv *env, jobject 
     }
 
     llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx           = 512;   // bge-small-zh 训练长度 512 token
-    ctx_params.n_batch         = 512;
-    ctx_params.n_ubatch        = 512;
+    // 每块最多 CHUNK_CHARS=240 字（中文约 1 字 1 token）+ [CLS]/[SEP]，384 足够覆盖；
+    // 比 512 小一截，attention/计算缓冲也小一截，2GB 手表更省内存
+    ctx_params.n_ctx           = 384;
+    ctx_params.n_batch         = 384;
+    ctx_params.n_ubatch        = 384;
     ctx_params.n_threads       = embed_threads();
     ctx_params.n_threads_batch = embed_threads();
     ctx_params.embeddings      = true;

@@ -3,6 +3,9 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+def wearllamaStoreFile = providers.gradleProperty("wearllama.storeFile").orNull
+def hasReleaseSigning = wearllamaStoreFile != null && file(wearllamaStoreFile).exists()
+
 android {
     namespace 'com.gemmeh.wearllama'
     compileSdk 35
@@ -11,8 +14,8 @@ android {
         applicationId "com.gemmeh.wearllama"
         minSdk 33
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "0.2.0"
 
         externalNativeBuild {
             cmake {
@@ -33,6 +36,17 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile file(wearllamaStoreFile)
+                storePassword providers.gradleProperty("wearllama.storePassword").orNull
+                keyAlias providers.gradleProperty("wearllama.keyAlias").orNull
+                keyPassword providers.gradleProperty("wearllama.keyPassword").orNull
+            }
+        }
+    }
+
     buildTypes {
         debug {
             ndk {
@@ -40,6 +54,7 @@ android {
             }
         }
         release {
+            if (hasReleaseSigning) signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             ndk {
@@ -70,6 +85,7 @@ dependencies {
     implementation libs.ui.tooling.preview
     implementation libs.wear.tooling.preview
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation "junit:junit:4.13.2"
     androidTestImplementation platform(libs.compose.bom)
     androidTestImplementation libs.ui.test.junit4
     debugImplementation libs.ui.test.manifest

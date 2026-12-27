@@ -18,8 +18,8 @@ import java.io.File
  *  提问时：问题向量化 -> 余弦 top-k -> 拼成 prompt
  *
  * 文档来源（用户自己填）：
- *  1. /sdcard/WearLlama/知识库/ （App 启动时自动新建，adb push / 文件管理器直接丢）
- *  2. filesDir/kb/             （App 内部目录，兼容旧路径 /sdcard/WearLlama/kb/）
+ *  1. getExternalFilesDir(null)/WearLlama/知识库/ （应用专属外部目录，App 启动时自动新建，adb push 直接丢，无需存储权限）
+ *  2. filesDir/kb/                              （App 内部目录，兼容旧内部路径）
  *  支持的扩展名：txt / md / markdown / text，UTF-8 编码，单个文件 <= 1.5MB。
  */
 data class KbChunk(
@@ -64,20 +64,13 @@ class KnowledgeBase(private val context: Context) {
         const val MAX_CHUNKS = 1500
         const val MAX_DOC_BYTES = 1_500_000L
 
-        /** 外部知识库目录：App 启动时自动新建，用户把 .txt/.md 丢进去即可 */
-        const val EXTERNAL_KB_DIR = "/sdcard/WearLlama/知识库"
-
-        /** 旧路径，保留兼容：存在的话也一起扫 */
-        private const val LEGACY_KB_DIR = "/sdcard/WearLlama/kb"
-
-        private const val MAGIC = 0x4B423031 // "KB01"
-
-        /** v2：流式索引（不整体读入内存）；切块规则/布局变化都要递增版本让旧索引失效 */
-        private const val VERSION = 2
-        private val DOC_EXTENSIONS = setOf("txt", "md", "markdown", "text")
+        private val DOC_EXTENSIONS = KbCore.DOC_EXTENSIONS
     }
 
-    fun externalKbDir(): File = File(EXTERNAL_KB_DIR).also { if (!it.exists()) it.mkdirs() }
+    /** 应用专属外部目录下的知识库：/sdcard/Android/data/<包名>/files/WearLlama/知识库（无需任何存储权限） */
+    fun externalKbDir(): File =
+        File(File(context.getExternalFilesDir(null) ?: context.filesDir, "WearLlama"), "知识库")
+            .also { if (!it.exists()) it.mkdirs() }
 
     private fun internalKbDir(): File = File(context.filesDir, "kb").also { if (!it.exists()) it.mkdirs() }
 
@@ -86,10 +79,9 @@ class KnowledgeBase(private val context: Context) {
     fun embeddingModelFile(): File =
         File(File(context.filesDir, "embed").also { it.mkdirs() }, EMBED_MODEL_FILE)
 
-    /** 待索引的文档列表（外部「知识库」目录 + 内部目录 + 旧 kb 目录） */
+    /** 待索引的文档列表（应用专属外部「知识库」目录 + 内部目录） */
     fun listDocs(): List<File> {
-        val legacy = File(LEGACY_KB_DIR).takeIf { it.isDirectory }
-        val dirs = listOfNotNull(externalKbDir(), internalKbDir(), legacy)
+        val dirs = listOf(externalKbDir(), internalKbDir())
         return dirs
             .flatMap { dir -> dir.listFiles().orEmpty().asList() }
             .filter { it.isFile && it.extension.lowercase() in DOC_EXTENSIONS && it.length() > 0L }
@@ -104,15 +96,7 @@ class KnowledgeBase(private val context: Context) {
         val f = indexFile()
         if (!f.exists() || f.length() < 20L) return null
         return try {
-            DataInputStream(BufferedInputStream(f.inputStream())).use { inp ->
-                val magic = inp.readInt()
-                val version = inp.readInt()
-                val dim = inp.readInt()
-                val files = inp.readInt()
-                val count = inp.readInt()
-                if (magic != MAGIC || version != VERSION || dim != EMBED_DIM || count <= 0) null
-                else KbMeta(fileCount = files, chunkCount = count, dim = dim)
-            }
+            DataInputStream(BufferedInputStream(f.inputStream())).use { inp -> KbCore.readMeta(inp) }
         } catch (_: Throwable) {
             null
         }
@@ -148,26 +132,7 @@ class KnowledgeBase(private val context: Context) {
 
         // 按文件公平分配 MAX_CHUNKS 配额：先给每个文件保底，剩余额度再按顺序补给，
         // 避免排在前面的一个大文件把 1500 段全吃光、其它文件一个都索引不到
-        val quota = IntArray(entries.size)
-        var remaining = MAX_CHUNKS
-        val base = maxOf(1, MAX_CHUNKS / entries.size)
-        for (i in entries.indices) {
-            val take = minOf(entries[i].second, base, remaining)
-            quota[i] = take
-            remaining -= take
-        }
-        var progressed = true
-        while (remaining > 0 && progressed) {
-            progressed = false
-            for (i in entries.indices) {
-                if (remaining <= 0) break
-                if (quota[i] < entries[i].second) {
-                    quota[i]++
-                    remaining--
-                    progressed = true
-                }
-            }
-        }
+        val quota = KbCore.allocateQuota(entries.map { it.second }, MAX_CHUNKS)
         val total = quota.sum()
         if (total <= 0) {
             indexFile().delete()
@@ -193,10 +158,7 @@ class KnowledgeBase(private val context: Context) {
                     for (piece in chunkText(text)) {
                         if (taken >= limit || done >= total) break
                         val vec = embed(piece) ?: error("向量模型不可用")
-                        out.writeUTF(f.name)
-                        out.writeUTF(piece)
-                        out.writeInt(vec.size)
-                        for (v in vec) out.writeFloat(v)
+                        KbCore.writeChunk(out, KbChunk(f.name, piece, vec))
                         done++
                         taken++
                         onProgress(done, total)
@@ -211,11 +173,7 @@ class KnowledgeBase(private val context: Context) {
             }
             // 写最终索引：文件头 + body 原样拷贝（流式拷贝，不占内存）
             DataOutputStream(BufferedOutputStream(tmp.outputStream())).use { out ->
-                out.writeInt(MAGIC)
-                out.writeInt(VERSION)
-                out.writeInt(EMBED_DIM)
-                out.writeInt(filesIndexed)
-                out.writeInt(done)
+                KbCore.writeHeader(out, EMBED_DIM, filesIndexed, done)
                 out.flush()
                 body.inputStream().use { input ->
                     val buf = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -246,36 +204,11 @@ class KnowledgeBase(private val context: Context) {
     ): List<KbHit> = withContext(Dispatchers.IO) {
         if (readMeta() == null) return@withContext emptyList()
         val q = embed(question) ?: return@withContext emptyList()
-        val hits = ArrayList<KbHit>(topK + 1)
-        var vec = FloatArray(EMBED_DIM)
         try {
-            DataInputStream(BufferedInputStream(indexFile().inputStream())).use { inp ->
-                inp.readInt() // magic
-                inp.readInt() // version
-                inp.readInt() // dim
-                inp.readInt() // fileCount
-                val count = inp.readInt()
-                for (i in 0 until count) {
-                    val source = inp.readUTF()
-                    val text = inp.readUTF()
-                    val dim = inp.readInt()
-                    if (vec.size != dim) vec = FloatArray(dim)
-                    for (j in 0 until dim) vec[j] = inp.readFloat()
-                    val score = dot(q, vec)
-                    if (score >= minScore) {
-                        val candidate = KbHit(KbChunk(source, text, FloatArray(0)), score)
-                        // 维护 topK 有序小列表（topK 很小，直接插入）
-                        var pos = hits.size
-                        while (pos > 0 && hits[pos - 1].score < score) pos--
-                        hits.add(pos, candidate)
-                        if (hits.size > topK) hits.removeAt(hits.size - 1)
-                    }
-                }
-            }
+            KbCore.search(indexFile(), q, topK, minScore)
         } catch (_: Throwable) {
-            return@withContext emptyList()
+            emptyList()
         }
-        hits
     }
 
     /** 把检索结果拼成给 1B 模型看的 prompt（资料在前、问题在后，规则要短） */
@@ -294,7 +227,7 @@ class KnowledgeBase(private val context: Context) {
     /**
      * 准备 embedding 模型（约 25MB，bge-small-zh-v1.5-q8_0.gguf）到 filesDir/embed/：
      *  1. 已存在 → 直接用
-     *  2. 用户手动推到 /sdcard/WearLlama/ 或 /sdcard/WearLlama/知识库/ 的 → 直接拷进来
+     *  2. 用户手动推到应用专属外部目录 WearLlama/ 或 WearLlama/知识库/ 的 → 直接拷进来
      *  3. 都没有 → 联网下载：先 hf-mirror.com（国内可访问），失败再回退 huggingface.co
      */
     suspend fun ensureEmbeddingModel(onProgress: (Int) -> Unit = {}): File = withContext(Dispatchers.IO) {
@@ -346,11 +279,14 @@ class KnowledgeBase(private val context: Context) {
         }
     }
 
-    /** 用户手动推到外部的向量模型候选位置：/sdcard/WearLlama/ 或 /sdcard/WearLlama/知识库/ */
-    private fun externalEmbeddingCandidates(): List<File> = listOfNotNull(
-        File(EXTERNAL_KB_DIR).parentFile?.let { File(it, EMBED_MODEL_FILE) },
-        File(EXTERNAL_KB_DIR, EMBED_MODEL_FILE),
-    )
+    /** 用户手动推到外部的向量模型候选位置：WearLlama/ 或 WearLlama/知识库/ */
+    private fun externalEmbeddingCandidates(): List<File> {
+        val kbDir = externalKbDir()
+        return listOfNotNull(
+            kbDir.parentFile?.let { File(it, EMBED_MODEL_FILE) },
+            File(kbDir, EMBED_MODEL_FILE),
+        )
+    }
 
     private fun downloadEmbeddingModel(url: String, part: File, onProgress: (Int) -> Unit) {
         val request = Request.Builder().url(url).build()
@@ -382,68 +318,11 @@ class KnowledgeBase(private val context: Context) {
         }
     }
 
-    /**
-     * 中文切块：
-     *  - 按句号/问号/叹号/分号/换行分句，不切断句子
-     *  - 相邻句子拼到 <= maxChars；换块时把上一块末尾 overlapChars 作为重叠
-     *  - 单句超长则按 maxChars 硬切（带重叠）
-     *  - 丢弃不足 8 个非空白字符的碎片
-     */
     internal fun chunkText(
         text: String,
         maxChars: Int = CHUNK_CHARS,
         overlapChars: Int = OVERLAP_CHARS,
-    ): List<String> {
-        val normalized = text.replace("\r\n", "\n").replace('\r', '\n').trim()
-        if (normalized.isEmpty()) return emptyList()
-
-        val sentences = ArrayList<String>()
-        val buf = StringBuilder()
-        for (ch in normalized) {
-            buf.append(ch)
-            if (ch == '。' || ch == '！' || ch == '？' || ch == '；' ||
-                ch == '!' || ch == '?' || ch == ';' || ch == '\n'
-            ) {
-                val s = buf.toString().trim()
-                if (s.isNotEmpty()) sentences.add(s)
-                buf.setLength(0)
-            }
-        }
-        if (buf.isNotBlank()) sentences.add(buf.toString().trim())
-
-        val result = ArrayList<String>()
-        var current = StringBuilder()
-
-        fun flush() {
-            val s = current.toString().trim()
-            if (s.count { !it.isWhitespace() } >= 8) result.add(s)
-            current = StringBuilder()
-        }
-
-        for (sentence in sentences) {
-            if (sentence.length > maxChars) {
-                if (current.isNotEmpty()) flush()
-                var start = 0
-                while (start < sentence.length) {
-                    val end = minOf(start + maxChars, sentence.length)
-                    val piece = sentence.substring(start, end).trim()
-                    if (piece.count { !it.isWhitespace() } >= 8) result.add(piece)
-                    if (end >= sentence.length) break
-                    start = (end - overlapChars).coerceAtLeast(start + 1)
-                }
-                continue
-            }
-            if (current.length + sentence.length > maxChars && current.isNotEmpty()) {
-                val prev = current.toString()
-                flush()
-                val tail = prev.takeLast(minOf(overlapChars, prev.length)).trimStart()
-                if (tail.isNotEmpty()) current.append(tail)
-            }
-            current.append(sentence)
-        }
-        if (current.isNotBlank()) flush()
-        return result
-    }
+    ): List<String> = KbCore.chunkText(text, maxChars, overlapChars)
 
     /** 读取单个文档文本；超限 / 读失败返回 null（调用方用完即丢，不再把全部文档堆在内存） */
     private fun readDocText(f: File): String? =
@@ -453,11 +332,4 @@ class KnowledgeBase(private val context: Context) {
         } catch (_: Throwable) {
             null
         }
-
-    private fun dot(a: FloatArray, b: FloatArray): Float {
-        val n = minOf(a.size, b.size)
-        var sum = 0f
-        for (i in 0 until n) sum += a[i] * b[i]
-        return sum
-    }
 }

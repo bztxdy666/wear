@@ -70,6 +70,12 @@ android {
     buildFeatures {
         compose true
     }
+
+    lint {
+        // ComponentActivity 直接使用 registerForActivityResult，不涉及旧版 Fragment；
+        // Wear Compose 传递的旧 fragment 版本会误触发该检查，release 构建时关闭此项
+        disable "InvalidFragmentVersionForActivityResult"
+    }
 }
 
 dependencies {

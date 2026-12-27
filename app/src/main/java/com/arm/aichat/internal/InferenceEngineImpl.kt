@@ -286,6 +286,8 @@ internal class InferenceEngineImpl private constructor(
             processUserPrompt(message, predictLength).let { result ->
                 if (result != 0) {
                     Log.e(TAG, "Failed to process user prompt: $result")
+                    // 别把状态留在 ProcessingUserPrompt，否则后续 loadModel / cleanUp 全部卡死
+                    _state.value = InferenceEngine.State.ModelReady
                     return@flow
                 }
             }

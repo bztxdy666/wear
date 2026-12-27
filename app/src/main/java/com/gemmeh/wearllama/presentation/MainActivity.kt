@@ -58,6 +58,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
@@ -97,6 +99,9 @@ class MainActivity : ComponentActivity() {
     private var currentModelPath: String? = null
     private var generationJob: Job? = null
     private var modelLoadJob: Job? = null
+    private var cleanupJob: Job? = null
+    /** 所有会切换引擎状态的操作（卸载 / 加载 / 重置）都串行执行，避免并发把状态机搞乱 */
+    private val engineMutex = Mutex()
 
     private lateinit var wakeLock: PowerManager.WakeLock
 
@@ -143,12 +148,15 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = screen.value != ScreenState.Picker) {
                 if (screen.value == ScreenState.Chat) {
                     stopGeneration()
-                    // 离开聊天页顺手把模型卸载掉：释放 2GB 手表的内存，
-                    // 同时避免引擎停在 ModelReady 导致下次点任何模型都 loadModel 失败
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        try {
-                            prepareEngineForReload()
-                        } catch (_: Throwable) {
+                    // 离开聊天页后异步卸载模型释放内存；与“点模型加载”共用 engineMutex 串行执行，
+                    // 避免两边并发抢 llamaDispatcher 把引擎状态卡在中间态，表现就是返回后点不动
+                    cleanupJob?.cancel()
+                    cleanupJob = lifecycleScope.launch(Dispatchers.IO) {
+                        engineMutex.withLock {
+                            try {
+                                prepareEngineForReload()
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
                 }
@@ -216,6 +224,10 @@ class MainActivity : ComponentActivity() {
 
     private fun onModelSelected(modelId: String) {
         if (modelLoadViewModel.isDownloadInProgress()) return
+        if (kbBusy.value) {
+            pickerMessage.value = "知识库正在处理中，请稍候再切换模型"
+            return
+        }
         pickerMessage.value = null
         modelLoadViewModel.clearModelError(modelId)
         modelLoadJob?.cancel()
@@ -226,33 +238,37 @@ class MainActivity : ComponentActivity() {
                     engine = AiChat.getInferenceEngine(applicationContext)
                     waitUntilInitialized(engine)
                 }
-
-                // 上一次的模型可能还停在 ModelReady / Generating：先收尾卸载回 Initialized，再加载新模型
-                prepareEngineForReload()
+                // 等返回聊天页时触发的后台卸载收尾，避免和本次加载并发
+                cleanupJob?.join()
 
                 val modelPath = modelLoadViewModel.prepareModel(modelId)
 
-                withContext(Dispatchers.Main) {
-                    loading.value = true
-                    loadingText.value = "正在加载模型…"
-                    errorText.value = null
-                    screen.value = ScreenState.Chat
-                }
+                engineMutex.withLock {
+                    // 上一次的模型可能还停在 ModelReady / Generating：先收尾卸载回 Initialized，再加载新模型
+                    prepareEngineForReload()
 
-                engine.setThreads(threads.value)
-                engine.loadModel(modelPath, contextSize.value)
-                engine.setSamplerParams(
-                    temperature.value,
-                    topP.value,
-                    40,
-                    repeatPenalty.value,
-                )
-                engine.setThinkingEnabled(thinkingEnabled.value)
-                systemPrompt.value.takeIf { it.isNotBlank() }?.let {
-                    engine.setSystemPrompt(it)
+                    withContext(Dispatchers.Main) {
+                        loading.value = true
+                        loadingText.value = "正在加载模型…"
+                        errorText.value = null
+                        screen.value = ScreenState.Chat
+                    }
+
+                    engine.setThreads(threads.value)
+                    engine.loadModel(modelPath, contextSize.value)
+                    engine.setSamplerParams(
+                        temperature.value,
+                        topP.value,
+                        40,
+                        repeatPenalty.value,
+                    )
+                    engine.setThinkingEnabled(thinkingEnabled.value)
+                    systemPrompt.value.takeIf { it.isNotBlank() }?.let {
+                        engine.setSystemPrompt(it)
+                    }
+                    currentModelId = modelId
+                    currentModelPath = modelPath
                 }
-                currentModelId = modelId
-                currentModelPath = modelPath
 
                 withContext(Dispatchers.Main) {
                     loading.value = false
@@ -304,11 +320,10 @@ class MainActivity : ComponentActivity() {
         }
 
     /**
-     * 在 loadModel 之前把引擎收尾到 Initialized：
-     *  - 若还有生成在跑：cancelGeneration() 后等它停下（最多 10 秒）
+     * 在 loadModel 之前把引擎收尾到 Initialized（调用方需持有 engineMutex）：
+     *  - 若还有生成在跑：cancelGeneration() 后等它停下
      *  - 若旧模型还加载着（ModelReady）或处于 Error：cleanUp() 卸载 / 复位
-     * 修复：聊天页返回后引擎停在 ModelReady，loadModel 的 check 抛异常，
-     * 被 catch 成“该模型不支持”，导致点任何模型都失败。
+     *  - 任何一步超时都会抛异常而不是静默返回，避免停在中间态导致之后“点不动”
      */
     private suspend fun prepareEngineForReload() {
         if (!::engine.isInitialized) return
@@ -316,13 +331,17 @@ class MainActivity : ComponentActivity() {
             engine.cancelGeneration()
         } catch (_: Throwable) {
         }
-        val settled = withTimeoutOrNull(10_000L) { awaitEngineSettled() } ?: return
+        val settled = withTimeoutOrNull(15_000L) { awaitEngineSettled() }
+            ?: throw IllegalStateException("引擎复位超时：${engine.state.value.javaClass.simpleName}")
         if (settled is InferenceEngine.State.ModelReady || settled is InferenceEngine.State.Error) {
             try {
                 engine.cleanUp()
             } catch (_: Throwable) {
             }
         }
+        withTimeoutOrNull(20_000L) {
+            engine.state.first { it is InferenceEngine.State.Initialized }
+        } ?: throw IllegalStateException("引擎卸载超时：${engine.state.value.javaClass.simpleName}")
     }
 
     private fun launchSpeechRecognizer() {
@@ -457,6 +476,7 @@ class MainActivity : ComponentActivity() {
 
     private fun resetConversation() {
         generationJob?.cancel()
+        generationJob = null
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 withContext(Dispatchers.Main) {
@@ -464,10 +484,12 @@ class MainActivity : ComponentActivity() {
                     loadingText.value = "正在重置…"
                     errorText.value = null
                 }
-
-                // 生成可能还没完全停下，先等它收尾并卸载旧模型，再重新加载
-                prepareEngineForReload()
-                engine.loadModel(requireNotNull(currentModelPath), contextSize.value)
+                cleanupJob?.join()
+                engineMutex.withLock {
+                    // 生成可能还没完全停下，先等它收尾并卸载旧模型，再重新加载
+                    prepareEngineForReload()
+                    engine.loadModel(requireNotNull(currentModelPath), contextSize.value)
+                }
 
                 withContext(Dispatchers.Main) {
                     messages.clear()
@@ -476,6 +498,7 @@ class MainActivity : ComponentActivity() {
                     loadingText.value = ""
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 withContext(Dispatchers.Main) {
                     loading.value = false
                     errorText.value = "重置失败：${t.message ?: t::class.java.simpleName}"
@@ -518,12 +541,15 @@ class MainActivity : ComponentActivity() {
         if (!::engine.isInitialized) return
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                engine.setSamplerParams(
-                    temperature.value,
-                    topP.value,
-                    40,
-                    repeatPenalty.value,
-                )
+                engineMutex.withLock {
+                    // 只改参数，模型选择页（已卸载/未加载）时不去碰 native sampler
+                    engine.setSamplerParams(
+                        temperature.value,
+                        topP.value,
+                        40,
+                        repeatPenalty.value,
+                    )
+                }
             } catch (_: Throwable) {
             }
         }
@@ -573,7 +599,12 @@ class MainActivity : ComponentActivity() {
         if (!::engine.isInitialized) return
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                engine.setSystemPrompt(value.ifBlank { "You are a helpful assistant." })
+                engineMutex.withLock {
+                    // 只有模型已加载并处在 ModelReady 时才立即生效；否则等下次选中模型时统一设置
+                    if (engine.state.value is InferenceEngine.State.ModelReady) {
+                        engine.setSystemPrompt(value.ifBlank { "You are a helpful assistant." })
+                    }
+                }
             } catch (_: Throwable) {
             }
         }
@@ -632,8 +663,9 @@ class MainActivity : ComponentActivity() {
                     waitUntilInitialized(engine)
                 }
                 // 建索引前先把对话模型卸掉（如果还挂着），避免两个模型同时驻留撑爆内存
+                cleanupJob?.join()
                 try {
-                    prepareEngineForReload()
+                    engineMutex.withLock { prepareEngineForReload() }
                 } catch (_: Throwable) {
                 }
                 val embedFile = kb.ensureEmbeddingModel { pct ->

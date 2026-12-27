@@ -136,7 +136,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_prepare(JNIEnv * /*env*/, jobje
     g_context = context;
     g_batch = common_batch(context);
     g_chat_templates = common_chat_templates_init(g_model, "");
-    g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
+    g_sampler = new_sampler(g_sampler_temp);
     return 0;
 }
 
@@ -353,7 +353,8 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_nativeSetSamplerParams(
     g_sampler_penalty = penalty >= 1.0f ? penalty : 1.0f;
     LOGi("%s: temp=%.2f top_p=%.2f top_k=%d penalty=%.2f",
          __func__, g_sampler_temp, g_sampler_top_p, g_sampler_top_k, g_sampler_penalty);
-    if (g_sampler != nullptr) {
+    // 模型没加载时只保存参数，下次 load 时生效；避免对已释放的 sampler 二次释放
+    if (g_sampler != nullptr && g_model != nullptr) {
         common_sampler_free(g_sampler);
         g_sampler = new_sampler(g_sampler_temp);
     }
@@ -419,6 +420,10 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processSystemPrompt(
         jobject /*unused*/,
         jstring jsystem_prompt
 ) {
+    if (g_context == nullptr || g_model == nullptr) {
+        LOGe("%s: model not loaded", __func__);
+        return 1;
+    }
     // Reset long-term & short-term states
     reset_long_term_states();
     reset_short_term_states();
@@ -469,6 +474,10 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
         jstring juser_prompt,
         jint n_predict
 ) {
+    if (g_context == nullptr || g_model == nullptr) {
+        LOGe("%s: model not loaded", __func__);
+        return 1;
+    }
     // Reset short-term states
     reset_short_term_states();
 
@@ -556,6 +565,10 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
         JNIEnv *env,
         jobject /*unused*/
 ) {
+    if (g_context == nullptr || g_sampler == nullptr || g_model == nullptr) {
+        LOGe("%s: model not loaded", __func__);
+        return nullptr;
+    }
     // Infinite text generation via context shifting
     if (current_position >= g_ctx_size - OVERFLOW_HEADROOM) {
         LOGw("%s: Context full! Shifting...", __func__);
@@ -617,12 +630,21 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_unload(JNIEnv * /*unused*/, job
     reset_long_term_states();
     reset_short_term_states();
 
-    // Free up resources
-    common_sampler_free(g_sampler);
+    // Free up resources（全部判空并置空，避免卸载后误用悬空指针二次释放）
+    if (g_sampler != nullptr) {
+        common_sampler_free(g_sampler);
+        g_sampler = nullptr;
+    }
     g_chat_templates.reset();
     g_batch = common_batch();
-    llama_free(g_context);
-    llama_model_free(g_model);
+    if (g_context != nullptr) {
+        llama_free(g_context);
+        g_context = nullptr;
+    }
+    if (g_model != nullptr) {
+        llama_model_free(g_model);
+        g_model = nullptr;
+    }
 }
 
 extern "C"

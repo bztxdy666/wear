@@ -1,5 +1,7 @@
 # WearLlama
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 在 Wear OS 手表上**完全离线**运行的本地大模型聊天助手：llama.cpp 原生推理 + 本地知识库（RAG）。2GB 内存的手表也能跑，实测机型 Galaxy Watch 7。
 
 ## 功能亮点
@@ -89,3 +91,7 @@ llama.cpp 首次构建时自动拉取最新 master 到 `app/src/main/cpp/llama.c
 - Wear OS 界面/模型下载器/模型选择器最初借助 codex 编写
 - Gemmeh 模型：[Ni-co-la-s/gemmeh](https://github.com/Ni-co-la-s/gemmeh)
 - 本地知识库（RAG）与后续内存/稳定性修复由本项目补充
+
+## License
+
+[MIT](LICENSE) © 2026 bztxdy666
